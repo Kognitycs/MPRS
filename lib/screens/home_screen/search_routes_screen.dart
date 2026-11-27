@@ -82,8 +82,13 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
   void initState() {
     super.initState();
     controller = Get.put(SearchRouteController());
-    _initializeForm();
-    if (_picksAccount) _loadSalesAccounts();
+    // Defer .obs writes until after this frame. Search is created while
+    // MainScreen is still building, and updating Rx here marks an Obx dirty.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _initializeForm();
+      if (_picksAccount) _loadSalesAccounts();
+    });
   }
 
   Future<void> _loadSalesAccounts() async {
@@ -2328,6 +2333,13 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
 // ─────────────────────────────────────────────────────────────────────────────
 // Commodity picker bottom sheet with search + pagination
 // ─────────────────────────────────────────────────────────────────────────────
+class _CommodityPage {
+  final List<Map<String, dynamic>> items;
+  final int totalPages;
+
+  const _CommodityPage(this.items, this.totalPages);
+}
+
 class _CommodityPickerSheet extends StatefulWidget {
   final void Function(String hsCode, String description) onSelected;
 
@@ -2341,15 +2353,29 @@ class _CommodityPickerSheetState extends State<_CommodityPickerSheet> {
   final _searchCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   final List<Map<String, dynamic>> _items = [];
+  final List<Map<String, dynamic>> _serverItems = [];
+
+  /// Full commodity list, loaded once per app session so a description
+  /// search can match rows the `name` query (HS code) does not return.
+  static List<Map<String, dynamic>>? _cachedCatalog;
+  static Future<void>? _catalogFuture;
+  final List<Map<String, dynamic>> _catalog = [];
 
   int _page = 1;
   int _totalPages = 1;
+  int _requestGen = 0;
   bool _isLoading = false;
+  bool _catalogLoading = false;
   Timer? _debounce;
+
+  bool get _isSearching => _searchCtrl.text.trim().isNotEmpty;
 
   @override
   void initState() {
     super.initState();
+    if (_cachedCatalog != null) {
+      _catalog.addAll(_cachedCatalog!);
+    }
     _fetch(reset: true);
     _scrollCtrl.addListener(_onScroll);
   }
@@ -2378,40 +2404,148 @@ class _CommodityPickerSheetState extends State<_CommodityPickerSheet> {
     });
   }
 
-  Future<void> _fetch({required bool reset}) async {
-    if (_isLoading) return;
-    if (!reset && _page >= _totalPages) return;
+  bool _matchesQuery(Map<String, dynamic> item, String query) {
+    final hs = item['HS_Code__c']?.toString().toLowerCase() ?? '';
+    final name = item['Name']?.toString().toLowerCase() ?? '';
+    final description = item['description']?.toString().toLowerCase() ?? '';
+    return hs.contains(query) ||
+        name.contains(query) ||
+        description.contains(query);
+  }
 
-    setState(() => _isLoading = true);
+  void _publish() {
+    final query = _searchCtrl.text.trim().toLowerCase();
+    if (query.isEmpty) {
+      _items
+        ..clear()
+        ..addAll(_serverItems);
+      return;
+    }
+
+    final seen = <String>{};
+    final merged = <Map<String, dynamic>>[];
+    void add(Map<String, dynamic> item) {
+      final id = item['_id']?.toString().trim() ?? '';
+      final hs = item['HS_Code__c']?.toString().trim() ?? '';
+      final key = id.isNotEmpty ? id : hs;
+      if (key.isNotEmpty && !seen.add(key)) return;
+      merged.add(item);
+    }
+
+    for (final item in _serverItems) {
+      add(item);
+    }
+    for (final item in _catalog) {
+      if (_matchesQuery(item, query)) add(item);
+    }
+    _items
+      ..clear()
+      ..addAll(merged);
+  }
+
+  Future<_CommodityPage?> _getPage(int page, {required String name}) async {
+    final token = AuthDataHelper.getToken();
+    final query = Uri.encodeQueryComponent(name.trim());
+    final url = '${ApiConstants.commodities}?page=$page&name=$query';
+    final response = await http.get(
+      Uri.parse(url),
+      headers: AppConfig.mergeApiHeaders({'Authorization': 'Bearer $token'}),
+    );
+    if (response.statusCode != 200) return null;
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    final data =
+        (body['data'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    final meta = body['meta'] as Map<String, dynamic>?;
+    final totalPages = (meta?['totalPages'] as num?)?.toInt() ?? 1;
+    return _CommodityPage(data, totalPages < 1 ? 1 : totalPages);
+  }
+
+  void _ensureCatalog() {
+    if (_cachedCatalog != null) {
+      if (_catalog.isEmpty) _catalog.addAll(_cachedCatalog!);
+      return;
+    }
+    final future = _catalogFuture ??= _loadCatalog();
+    future.then((_) {
+      if (!mounted) return;
+      final cached = _cachedCatalog;
+      if (cached != null && _catalog.length != cached.length) {
+        _catalog
+          ..clear()
+          ..addAll(cached);
+      }
+      _remergeIfSearching();
+    });
+  }
+
+  Future<void> _loadCatalog() async {
+    if (mounted) setState(() => _catalogLoading = true);
+    try {
+      _catalog.clear();
+      final first = await _getPage(1, name: '');
+      if (first == null) return;
+      _catalog.addAll(first.items);
+      _remergeIfSearching();
+      var next = 2;
+      final total = first.totalPages;
+      while (next <= total && next <= 400) {
+        final batch = <Future<_CommodityPage?>>[];
+        for (var i = 0; i < 4 && next <= total && next <= 400; i++, next++) {
+          batch.add(_getPage(next, name: ''));
+        }
+        final pages = await Future.wait(batch);
+        var added = false;
+        for (final page in pages) {
+          if (page == null || page.items.isEmpty) continue;
+          _catalog.addAll(page.items);
+          added = true;
+        }
+        if (!added) break;
+        _remergeIfSearching();
+      }
+      _cachedCatalog = List<Map<String, dynamic>>.from(_catalog);
+    } catch (e) {
+      debugPrint('Commodity catalog error: $e');
+      _catalogFuture = null;
+    } finally {
+      if (mounted) setState(() => _catalogLoading = false);
+    }
+  }
+
+  void _remergeIfSearching() {
+    if (!mounted || !_isSearching) return;
+    setState(_publish);
+  }
+
+  Future<void> _fetch({required bool reset}) async {
+    if (!reset && (_isLoading || _page >= _totalPages)) return;
+
+    final gen = reset ? ++_requestGen : _requestGen;
+    final query = _searchCtrl.text.trim();
+    if (query.isNotEmpty) {
+      _ensureCatalog();
+    }
+
+    if (mounted) setState(() => _isLoading = true);
 
     try {
-      final token = AuthDataHelper.getToken();
       final nextPage = reset ? 1 : _page + 1;
-      final query = Uri.encodeComponent(_searchCtrl.text.trim());
-      final url = '${ApiConstants.commodities}?page=$nextPage&name=$query';
+      final page = await _getPage(nextPage, name: query);
+      if (!mounted || gen != _requestGen || page == null) return;
 
-      final response = await http.get(
-        Uri.parse(url),
-        headers: AppConfig.mergeApiHeaders({'Authorization': 'Bearer $token'}),
-      );
-
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        final data =
-            (body['data'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
-        final meta = body['meta'] as Map<String, dynamic>?;
-
-        setState(() {
-          if (reset) _items.clear();
-          _items.addAll(data);
-          _page = nextPage;
-          _totalPages = (meta?['totalPages'] as num?)?.toInt() ?? 1;
-        });
-      }
+      setState(() {
+        if (reset) _serverItems.clear();
+        _serverItems.addAll(page.items);
+        _page = nextPage;
+        _totalPages = page.totalPages;
+        _publish();
+      });
     } catch (e) {
       debugPrint('Commodity fetch error: $e');
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted && gen == _requestGen) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -2524,7 +2658,7 @@ class _CommodityPickerSheetState extends State<_CommodityPickerSheet> {
           // List
           Expanded(
             child:
-                _items.isEmpty && _isLoading
+                _items.isEmpty && (_isLoading || _catalogLoading)
                     ? const Center(child: CircularProgressIndicator())
                     : _items.isEmpty
                     ? Center(
@@ -2536,7 +2670,11 @@ class _CommodityPickerSheetState extends State<_CommodityPickerSheet> {
                     : ListView.separated(
                       controller: _scrollCtrl,
                       padding: const EdgeInsets.only(bottom: 24),
-                      itemCount: _items.length + (_isLoading ? 1 : 0),
+                      itemCount:
+                          _items.length +
+                          ((_isLoading || (_catalogLoading && _isSearching))
+                              ? 1
+                              : 0),
                       separatorBuilder:
                           (_, __) => const Divider(
                             height: 1,

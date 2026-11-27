@@ -7,7 +7,7 @@ import 'package:mprs_android/core/constants/api_provider.dart';
 import 'package:mprs_android/model/get_booking_list_model_new.dart';
 import 'package:mprs_android/model/saved_quotations_model.dart';
 import 'package:mprs_android/screens/booking/booking_detail_screen.dart';
-import 'package:mprs_android/screens/main_screen.dart';
+import 'package:mprs_android/screens/main_tabs.dart';
 import 'package:mprs_android/screens/quote/quote_card_detail_screen.dart';
 import 'package:mprs_android/widget/common_appbar.dart';
 
@@ -682,11 +682,23 @@ class _BookingScreenState extends State<BookingScreen>
   }
 
   void _navigateToSearchRates() {
-    Get.offAll(() => const MainScreen(initialTab: 1));
+    MainTabs.open(const MainTabRequest(index: MainTabs.search));
+  }
+
+  void _navigateToDraftQuotes() {
+    MainTabs.open(
+      const MainTabRequest(
+        index: MainTabs.book,
+        bookTab: 1,
+        bookQuoteFilter: 2,
+      ),
+    );
   }
 
   void _navigateToShipmentsTab() {
-    Get.offAll(() => const MainScreen(initialTab: 3, initialShipmentsTab: 1));
+    MainTabs.open(
+      const MainTabRequest(index: MainTabs.track, shipmentsTab: 1),
+    );
   }
 
   // ── Tab bar ──────────────────────────────────────────────
@@ -1208,7 +1220,7 @@ class _BookingScreenState extends State<BookingScreen>
                 WidgetSpan(
                   alignment: PlaceholderAlignment.middle,
                   child: GestureDetector(
-                    onTap: _navigateToSearchRates,
+                    onTap: _navigateToDraftQuotes,
                     child: const Text(
                       "Book now",
                       style: TextStyle(

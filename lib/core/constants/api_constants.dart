@@ -209,7 +209,8 @@ class ApiConstants {
   static String get savedQuotations => '$baseUrl/user/quote';
 
   /// Salesforce accounts for the logged-in internal user's salesperson (OwnerId).
-  static String get opportunityAccounts => '$baseUrl/user/opportunity/accounts';
+  static String get opportunityAccounts =>
+      '$baseUrl/user/opportunity/accounts';
 
   /// Every Salesforce account (admin Search Rates). No user list.
   static String get allSalesforceAccounts =>
@@ -378,6 +379,7 @@ class ApiConstants {
         'Product2.Name,CurrencyIsoCode'
         '+FROM+QuoteLineItem+WHERE+QuoteId+IN+($quoted)';
   }
+
   static String pdfForQuote(String quoteId) =>
       '$baseUrl/user/pdfForQuote?quote_id=${Uri.encodeQueryComponent(quoteId.trim())}';
 

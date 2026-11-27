@@ -433,10 +433,13 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
 
     String? oppId = widget.opportunityId?.trim();
     String? validTill = widget.initialValidTill?.trim();
+    var commodityText = widget.initialCommodity?.trim() ?? '';
     if (Get.isRegistered<SearchRouteController>()) {
       final searchCtrl = Get.find<SearchRouteController>();
       oppId ??= searchCtrl.lastOpportunityId?.trim();
       validTill ??= searchCtrl.lastValidTill?.trim();
+      final display = searchCtrl.commodityDisplay.value.trim();
+      if (display.isNotEmpty) commodityText = display;
     }
     opportunityIdController.text = oppId ?? '';
 
@@ -446,8 +449,8 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
     if (widget.initialPod?.isNotEmpty == true) {
       podController.text = widget.initialPod!;
     }
-    if (widget.initialCommodity?.isNotEmpty == true) {
-      additionalInfoController.text = widget.initialCommodity!;
+    if (commodityText.isNotEmpty) {
+      additionalInfoController.text = commodityText;
     }
     if (widget.initialValidFrom?.isNotEmpty == true) {
       validFromController.text = widget.initialValidFrom!;
@@ -1479,7 +1482,8 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
               TextFormField(
                 controller: additionalInfoController,
                 readOnly: true,
-                maxLines: 3,
+                minLines: 2,
+                maxLines: null,
                 style: const TextStyle(fontSize: 14),
                 decoration: InputDecoration(
                   hintText: '—',

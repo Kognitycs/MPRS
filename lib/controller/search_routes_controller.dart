@@ -853,6 +853,19 @@ class SearchRouteController extends GetxController {
     return "Standard(Dry Container)";
   }
 
+  Future<ApiResponse> _postCreateOpportunity(String path, String body) async {
+    final url = '${ApiConstants.baseUrl}$path';
+    final response = await HttpClientHelper.postWithBearer(
+      url,
+      AuthDataHelper.getToken(),
+      body: body,
+      headers: {'Content-Type': 'application/json'},
+    );
+    print('✅ $path STATUS CODE: ${response.statusCode}');
+    print('✅ $path RESPONSE: ${response.data}');
+    return response;
+  }
+
   // ─────────────────────────────────────────────
   Future<ApiResponse> createOpportunityApi() async {
     if (!shouldCreateOpportunity) {
@@ -922,7 +935,10 @@ class SearchRouteController extends GetxController {
 
       "weightPerContainer": weightCtrl.text.trim(),
 
-      "commodity": commodityCtrl.text,
+      "commodity":
+          commodityDisplay.value.trim().isNotEmpty
+              ? commodityDisplay.value
+              : commodityCtrl.text,
 
       "opp_from_rms_app": activeRmsUser,
 
@@ -933,17 +949,13 @@ class SearchRouteController extends GetxController {
       "AccountId": userid,
     };
 
-    print("🔥 FINAL BODY: ${jsonEncode(body)}");
+    final encoded = jsonEncode(body);
+    print("🔥 FINAL BODY: $encoded");
 
-    final response = await HttpClientHelper.postWithBearer(
-      "${ApiConstants.baseUrl}/user/create/opportunity",
-      AuthDataHelper.getToken(),
-      body: jsonEncode(body),
-      headers: {'Content-Type': 'application/json'},
+    final response = await _postCreateOpportunity(
+      '/user/create/opportunity',
+      encoded,
     );
-
-    print("✅ STATUS CODE: ${response.statusCode}");
-    print("✅ RESPONSE: ${response.data}");
 
     if (response.statusCode == 200 || response.statusCode == 201) {
       try {

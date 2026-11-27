@@ -129,7 +129,8 @@ class _AddUserScreenState extends State<AddUserScreen> {
     return (userRoleType ?? '').trim().toLowerCase() == 'external';
   }
 
-  /// Internal sales user adding a customer: default state + salesperson to self.
+  /// Internal sales user adding a customer: assign salesperson to self.
+  /// State stays empty so any Indian state can be chosen.
   bool get _creatorOwnsSalesperson =>
       _externalOnly &&
       AuthDataHelper.getUserType().trim().toLowerCase() == 'internal';
@@ -163,55 +164,6 @@ class _AddUserScreenState extends State<AddUserScreen> {
     if (!mounted) return;
     setState(() => _creatorPrefillLoading = true);
 
-  String? stateName;
-    final token = AuthDataHelper.getToken().trim();
-    dynamic profileDecoded;
-    if (token.isNotEmpty) {
-      try {
-        final response = await HttpClientHelper.getWithBearer(
-          ApiConstants.profile,
-          token,
-        );
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          profileDecoded = jsonDecode(response.data);
-          stateName = UserData.parseIndianStateFromPayload(profileDecoded);
-          debugPrint(
-            'AddUser prefill profile state=$stateName raw=${response.data}',
-          );
-        }
-      } catch (e) {
-        debugPrint('AddUser prefill profile: $e');
-      }
-    }
-
-    stateName ??= CountryUtils.displayIndianStateName(
-      AuthDataHelper.getRegion(),
-    );
-    if (stateName != null &&
-        !CountryUtils.getIndianStates().contains(stateName)) {
-      stateName = null;
-    }
-
-    stateName ??= await SalespersonDirectory.findIndianStateForSalesperson(
-      salespersonId: creatorId,
-      salespersonName: creatorName,
-    );
-
-    if (!mounted) return;
-
-    if (stateName == null || stateName.trim().isEmpty) {
-      debugPrint(
-        'AddUser prefill: no Indian state on profile for internal user '
-        '(backend should return state/stateCode on auth/profile). '
-        'prefs region=${AuthDataHelper.getRegion()}',
-      );
-    } else {
-      setState(() {
-        _salespersonState = stateName;
-        branchStateError = null;
-      });
-    }
-
     await _loadSalespersons();
     if (!mounted) return;
 
@@ -228,7 +180,7 @@ class _AddUserScreenState extends State<AddUserScreen> {
           SalespersonOption(
             id: creatorId,
             name: creatorName,
-            state: stateName,
+            state: null,
           ),
           ..._salespersons,
         ];
@@ -793,26 +745,20 @@ class _AddUserScreenState extends State<AddUserScreen> {
       children: [
         buildRoundedDropdown(
           label: 'State',
-          hint:
-              _creatorPrefillLoading
-                  ? 'Loading your state…'
-                  : 'Select state',
+          hint: 'Select state',
           items: _indianStateItemsForDropdown(),
           value:
               _salespersonState != null &&
                       _indianStateItemsForDropdown().contains(_salespersonState)
                   ? _salespersonState
                   : null,
-          enabled: !_creatorSalespersonLocked,
-          onChanged:
-              _creatorSalespersonLocked
-                  ? (_) {}
-                  : (value) {
-                    setState(() {
-                      _salespersonState = value;
-                      branchStateError = null;
-                    });
-                  },
+          enabled: true,
+          onChanged: (value) {
+            setState(() {
+              _salespersonState = value;
+              branchStateError = null;
+            });
+          },
           errorText: _usesSignupForCreate ? branchStateError : null,
           context: context,
         ),
