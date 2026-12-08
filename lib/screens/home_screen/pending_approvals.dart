@@ -461,31 +461,13 @@ class _PendingApprovalsState extends State<PendingApprovals> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 /// Title + Actions
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        item.title,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-
-                    /// Approve
-                    IconButton(
-                      icon: const Icon(Icons.check_circle, color: Colors.green),
-                      onPressed: () => _onApprove(item),
-                    ),
-
-                    /// Reject
-                    IconButton(
-                      icon: const Icon(Icons.cancel, color: Colors.red),
-                      onPressed: () => _onReject(item),
-                    ),
-                  ],
+                Text(
+                  item.title,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
 
                 const SizedBox(height: 4),
@@ -514,10 +496,54 @@ class _PendingApprovalsState extends State<PendingApprovals> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _decisionButton(
+                        label: 'Approve',
+                        color: AppColors.main,
+                        onPressed: () => _onApprove(item),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _decisionButton(
+                        label: 'Reject',
+                        color: Colors.red,
+                        onPressed: () => _onReject(item),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _decisionButton({
+    required String label,
+    required Color color,
+    required VoidCallback onPressed,
+  }) {
+    return ElevatedButton(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: color,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
+      onPressed: onPressed,
+      child: Text(
+        label,
+        style: const TextStyle(
+          color: Colors.white,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     );
   }
@@ -1119,9 +1145,13 @@ class _PendingApprovalsState extends State<PendingApprovals> {
                                 Icons.verified,
                                 color: Colors.white,
                               ),
-                              label: const Text('Approve'),
+                              label: const Text(
+                                'Approve',
+                                style: TextStyle(color: Colors.white),
+                              ),
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.green,
+                                backgroundColor: AppColors.main,
+                                foregroundColor: Colors.white,
                               ),
                               onPressed: () async {
                                 Navigator.of(ctx).pop();
@@ -1136,9 +1166,13 @@ class _PendingApprovalsState extends State<PendingApprovals> {
                                 Icons.close,
                                 color: Colors.white,
                               ),
-                              label: const Text('Reject'),
+                              label: const Text(
+                                'Reject',
+                                style: TextStyle(color: Colors.white),
+                              ),
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: Colors.red,
+                                foregroundColor: Colors.white,
                               ),
                               onPressed: () async {
                                 Navigator.of(ctx).pop();

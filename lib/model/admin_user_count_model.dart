@@ -30,25 +30,26 @@ class AdminUserCountResponse {
   }
 }
 
-/// Aggregated analytics for the report screen UI.
+/// Aggregated user counts for home and reports.
 class AdminUserCountResult {
   final int allUsers;
+  final int adminUsers;
+  final int internalUsers;
+  final int externalUsers;
   final int vipUsers;
-  final int newCustomer;
-  final int repeatedCustomer;
+  final int vvipUsers;
 
   const AdminUserCountResult({
     this.allUsers = 0,
+    this.adminUsers = 0,
+    this.internalUsers = 0,
+    this.externalUsers = 0,
     this.vipUsers = 0,
-    this.newCustomer = 0,
-    this.repeatedCustomer = 0,
+    this.vvipUsers = 0,
   });
 
   static const empty = AdminUserCountResult();
 
-  int get totalReach {
-    final segmentSum = newCustomer + repeatedCustomer;
-    if (segmentSum > 0) return segmentSum;
-    return allUsers + vipUsers;
-  }
+  int get roleSum =>
+      adminUsers + internalUsers + externalUsers + vipUsers + vvipUsers;
 }

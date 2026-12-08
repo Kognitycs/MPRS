@@ -30,8 +30,6 @@ import 'package:mprs_android/service/salesperson_directory.dart';
 import 'package:mprs_android/widget/common_appbar.dart';
 import 'package:mprs_android/widget/common_fields.dart';
 import 'package:mprs_android/widget/custom_buttons.dart';
-import '../../core/utils/common_data.dart';
-
 class EditUserScreen extends StatefulWidget {
   final UserData? user;
   const EditUserScreen({super.key, this.user});
@@ -110,9 +108,31 @@ class _EditUserScreenState extends State<EditUserScreen> {
   bool _taggedAccountHydrating = false;
 
   bool get _isExternalFamily {
-    final role = (userRoleType ?? '').trim();
+    final role = _canonicalRole(userRoleType);
     return role == 'External' || role == 'VIP' || role == 'VVIP';
   }
+
+  /// Role label used by the edit dropdown and the change-role API.
+  static String _canonicalRole(String? raw) {
+    switch (raw?.trim().toLowerCase()) {
+      case 'admin':
+      case 'superadmin':
+        return 'Admin';
+      case 'internal':
+        return 'Internal';
+      case 'external':
+        return 'External';
+      case 'vip':
+        return 'VIP';
+      case 'vvip':
+        return 'VVIP';
+      default:
+        return raw?.trim() ?? '';
+    }
+  }
+
+  static bool _sameRole(String? a, String? b) =>
+      _canonicalRole(a).toLowerCase() == _canonicalRole(b).toLowerCase();
 
   @override
   void initState() {
@@ -124,7 +144,7 @@ class _EditUserScreenState extends State<EditUserScreen> {
         await _loadSalespersons();
       });
     }
-    if (userRoleType == 'Internal') {
+    if (_canonicalRole(userRoleType) == 'Internal') {
       _taggedSalesforceAccountId = _accountIdFromUser(widget.user);
       _initialTaggedAccountId = _taggedSalesforceAccountId;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -262,7 +282,7 @@ class _EditUserScreenState extends State<EditUserScreen> {
     landlineNumberController.text = userData.landlineNumber ?? '';
     extensionController.text = userData.extentionNumber ?? '';
     companyNameController.text = userData.companyName ?? '';
-    userRoleType = userData.userType ?? '';
+    userRoleType = _canonicalRole(userData.userType);
 
     branchNameController.text = userData.branchName ?? '';
     streetController.text =
@@ -1027,7 +1047,7 @@ class _EditUserScreenState extends State<EditUserScreen> {
     final u = widget.user;
     if (u == null) return true;
     if (_pickedImage != null) return true;
-    if (_editTrim(userRoleType) != _editTrim(u.userType)) return true;
+    if (!_sameRole(userRoleType, u.userType)) return true;
 
     final country = selectedCountry ?? u.country;
     final region = selectedRegion ?? u.region;
@@ -1059,8 +1079,8 @@ class _EditUserScreenState extends State<EditUserScreen> {
 
   Future<bool> _commitRoleChangeIfNeeded() async {
     final original = widget.user?.userType?.trim() ?? '';
-    final desired = (userRoleType ?? '').trim();
-    if (original == desired) return true;
+    final desired = _canonicalRole(userRoleType);
+    if (_sameRole(original, desired)) return true;
 
     final mobile = _mobileForAdminApis();
     if (mobile.isEmpty) {
@@ -1172,44 +1192,25 @@ class _EditUserScreenState extends State<EditUserScreen> {
   }
 
   List<String> getAllowedUserRoles(String? userType) {
-    final editorIsAdmin =
-        AuthDataHelper.getUserType().trim().toLowerCase() == 'admin';
-    if (editorIsAdmin) {
-      final roles = List<String>.from(addUserRoles);
-      final current = userType?.trim();
-      if (current != null && current.isNotEmpty && !roles.contains(current)) {
-        roles.insert(0, current);
-      }
-      return roles;
-    }
-
-    // Compute allowed role changes for the current user type
-    List<String> allowedChanges;
-    switch (userType) {
-      case "Admin":
-        allowedChanges = ["Internal"];
+    final current = _canonicalRole(userType);
+    final List<String> allowed;
+    switch (current) {
+      case 'Admin':
+      case 'Internal':
+        allowed = ['Internal', 'Admin'];
         break;
-      case "Internal":
-        allowedChanges = ["Admin"];
-        break;
-      case "External":
-        allowedChanges = ["VIP", "VVIP"];
-        break;
-      case "VIP":
-        allowedChanges = ["External", "VVIP"];
-        break;
-      case "VVIP":
-        allowedChanges = ["External", "VIP"];
+      case 'External':
+      case 'VIP':
+      case 'VVIP':
+        allowed = ['External', 'VIP', 'VVIP'];
         break;
       default:
-        allowedChanges = [];
+        allowed = current.isEmpty ? ['External', 'VIP', 'VVIP'] : [current];
     }
-
-    // Ensure dropdown items include current role first, then other allowed roles
-    final List<String> roles = [];
-    if (userType != null && userType.isNotEmpty) roles.add(userType);
-    for (final r in allowedChanges) {
-      if (!roles.contains(r)) roles.add(r);
+    final roles = <String>[];
+    if (current.isNotEmpty) roles.add(current);
+    for (final role in allowed) {
+      if (!roles.contains(role)) roles.add(role);
     }
     return roles;
   }

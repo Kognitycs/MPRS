@@ -86,6 +86,18 @@ class _UserListTabState extends State<UserListTab> {
 
   // ───────────────────────── LOCAL FILTER (ACTIVE USERS) ─────────────────────────
 
+  bool _matchesTab(UserData user) {
+    final type = (user.userType ?? '').trim().toLowerCase();
+    if (widget.userType == 'All') return true;
+    if (widget.userType == 'Admin') {
+      return type.isEmpty ||
+          type == 'admin' ||
+          type == 'superadmin' ||
+          type == 'administrator';
+    }
+    return type == widget.userType.toLowerCase();
+  }
+
   /// Case-insensitive sort by full name (firstName + lastName).
   static void _sortByName(List<UserData> list) {
     list.sort((a, b) {
@@ -105,7 +117,7 @@ class _UserListTabState extends State<UserListTab> {
     List<UserData> list = List.of(UserCache.getUsers(widget.userType));
 
     if (widget.userType != "All") {
-      list = list.where((u) => u.userType == widget.userType).toList();
+      list = list.where(_matchesTab).toList();
     }
 
     if (keyword.isNotEmpty) {
@@ -139,14 +151,21 @@ class _UserListTabState extends State<UserListTab> {
     final nextPage = loadMore ? searchPage + 1 : 1;
 
     try {
-      final response = await HttpClientHelper.getWithBearer(
+      var response = await HttpClientHelper.getWithBearer(
         "${ApiConstants.allUsers}?page=$nextPage&keyword=$keyword&userType=${widget.userType}",
         AuthDataHelper.getToken(),
       );
+      if (widget.userType == 'Admin' && response.statusCode != 200) {
+        response = await HttpClientHelper.getWithBearer(
+          "${ApiConstants.allUsers}?page=$nextPage&keyword=$keyword",
+          AuthDataHelper.getToken(),
+        );
+      }
 
       if (response.statusCode == 200) {
         final data = AllUsersResponse.fromJson(jsonDecode(response.data));
-        List<UserData> list = data.data.where((u) => u.isActive != false).toList();
+        List<UserData> list =
+            data.data.where((u) => u.isActive != false && _matchesTab(u)).toList();
         if (!loadMore) UserCache.clearUsers(widget.userType);
         final merged = [...UserCache.getUsers(widget.userType), ...list];
         _sortByName(merged);
@@ -220,7 +239,7 @@ class _UserListTabState extends State<UserListTab> {
 
         // Apply tab filter
         if (widget.userType != "All") {
-          list = list.where((u) => u.userType == widget.userType).toList();
+          list = list.where(_matchesTab).toList();
         }
 
         _sortByName(list);

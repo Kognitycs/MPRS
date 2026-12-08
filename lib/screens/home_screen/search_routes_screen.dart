@@ -39,9 +39,18 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
   bool _marginLoading = false;
   List<SalesAccountChoice> _salesAccounts = [];
   bool _salesAccountsLoading = false;
+  bool _accountsLoadingMore = false;
+  String? _salesAccountsError;
+  bool _accountHasNext = false;
+  int _accountNextPage = 2;
+  int _accountTotalRecords = 0;
   String? _selectedSalesAccountId;
   String _accountSearchQuery = '';
+  String _accountServerQuery = '';
+  int _accountLoadGen = 0;
+  Timer? _accountSearchDebounce;
   final TextEditingController _accountSearchCtrl = TextEditingController();
+  final ScrollController _pageScrollCtrl = ScrollController();
 
   bool get _picksAccount {
     final type = AuthDataHelper.getUserType().toLowerCase().trim();
@@ -91,38 +100,129 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
     });
   }
 
-  Future<void> _loadSalesAccounts() async {
-    setState(() => _salesAccountsLoading = true);
-    final result =
-        AuthDataHelper.isAdminUser()
-            ? await SalesAccountDirectory.loadAllAccounts()
-            : await SalesAccountDirectory.loadForCurrentUser();
-    if (!mounted) return;
+  Future<void> _loadSalesAccounts({bool resetSelection = true}) async {
+    final gen = ++_accountLoadGen;
+    final search = _accountServerQuery.trim();
+    setState(() {
+      _salesAccountsLoading = true;
+      _accountHasNext = false;
+      _accountNextPage = 2;
+      _accountTotalRecords = 0;
+    });
+    final result = await SalesAccountDirectory.loadAllAccounts(
+      page: 1,
+      search: search,
+      limit: SalesAccountDirectory.accountSearchPageSize,
+    );
+    if (!mounted || gen != _accountLoadGen) return;
     setState(() {
       _salesAccounts = result.choices;
       _salesAccountsLoading = false;
-      _selectedSalesAccountId = null;
+      if (resetSelection) _selectedSalesAccountId = null;
+      _accountHasNext = result.hasNextPage;
+      _accountNextPage = result.page + 1;
+      _accountTotalRecords = result.totalRecords;
+      _salesAccountsError =
+          result.choices.isEmpty ? result.errorMessage : null;
     });
-    controller.selectedSalesAccount.value = null;
+    if (resetSelection) controller.selectedSalesAccount.value = null;
+    if (search.isNotEmpty) _scrollAccountListToTop();
     final err = result.errorMessage;
     if (err != null && err.trim().isNotEmpty) {
       debugPrint('SalesAccountDirectory UI: $err');
     }
   }
 
+  void _scheduleAccountSearch() {
+    _accountSearchDebounce?.cancel();
+    _accountSearchDebounce = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted) return;
+      final next = _accountSearchQuery.trim();
+      if (next == _accountServerQuery) return;
+      _accountServerQuery = next;
+      _scrollAccountListToTop();
+      _loadSalesAccounts(resetSelection: false);
+    });
+  }
+
+  void _scrollAccountListToTop() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_pageScrollCtrl.hasClients) return;
+      if (_pageScrollCtrl.offset <= 0) return;
+      _pageScrollCtrl.jumpTo(0);
+    });
+  }
+
+  int _accountMatchRank(SalesAccountChoice choice, String query) {
+    final name = choice.name.toLowerCase();
+    if (name == query) return 0;
+    if (name.startsWith(query)) return 1;
+    if (name.contains(query)) return 2;
+    final tokens =
+        query.split(RegExp(r'\s+')).where((part) => part.isNotEmpty).toList();
+    if (tokens.isNotEmpty && tokens.every(name.contains)) return 3;
+    return 4;
+  }
+
+  Future<void> _loadMoreSalesAccounts() async {
+    if (!_accountHasNext || _accountsLoadingMore || _salesAccountsLoading) {
+      return;
+    }
+    final gen = _accountLoadGen;
+    final search = _accountServerQuery.trim();
+    setState(() => _accountsLoadingMore = true);
+    final result = await SalesAccountDirectory.loadAllAccounts(
+      page: _accountNextPage,
+      search: search,
+      limit: SalesAccountDirectory.accountSearchPageSize,
+    );
+    if (!mounted || gen != _accountLoadGen) return;
+    setState(() {
+      _accountsLoadingMore = false;
+      final seen = _salesAccounts.map((c) => c.id).toSet();
+      for (final row in result.choices) {
+        if (seen.add(row.id)) _salesAccounts.add(row);
+      }
+      if (result.choices.isEmpty) {
+        _accountHasNext = false;
+      } else {
+        _accountHasNext = result.hasNextPage;
+        _accountNextPage = result.page + 1;
+        if (result.totalRecords > 0) {
+          _accountTotalRecords = result.totalRecords;
+        }
+      }
+    });
+  }
+
+  bool _onAccountListScroll(ScrollNotification notice) {
+    if (_step != _accountStep) return false;
+    if (notice.metrics.pixels < notice.metrics.maxScrollExtent - 280) {
+      return false;
+    }
+    _loadMoreSalesAccounts();
+    return false;
+  }
+
   List<SalesAccountChoice> get _visibleSalesAccounts {
     final query = _accountSearchQuery.trim().toLowerCase();
     if (query.isEmpty) return _salesAccounts;
-    return _salesAccounts.where((c) {
-      final name = c.name.toLowerCase();
-      final role = (c.userType ?? '').toLowerCase();
-      return name.contains(query) || role.contains(query);
-    }).toList();
+    final ranked = [..._salesAccounts];
+    ranked.sort((a, b) {
+      final byMatch = _accountMatchRank(a, query).compareTo(
+        _accountMatchRank(b, query),
+      );
+      if (byMatch != 0) return byMatch;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return ranked;
   }
 
   @override
   void dispose() {
+    _accountSearchDebounce?.cancel();
     _accountSearchCtrl.dispose();
+    _pageScrollCtrl.dispose();
     _disposeLineControllers();
     super.dispose();
   }
@@ -328,7 +428,10 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
             child: Column(
               children: [
                 Expanded(
-                  child: SingleChildScrollView(
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _onAccountListScroll,
+                    child: SingleChildScrollView(
+                    controller: _pageScrollCtrl,
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -352,6 +455,7 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
                         else if (_step == _reviewStep)
                           _buildReviewStep(),
                       ],
+                    ),
                     ),
                   ),
                 ),
@@ -564,7 +668,10 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
         const SizedBox(height: 14),
         TextField(
           controller: _accountSearchCtrl,
-          onChanged: (value) => setState(() => _accountSearchQuery = value),
+          onChanged: (value) {
+            setState(() => _accountSearchQuery = value);
+            _scheduleAccountSearch();
+          },
           decoration: InputDecoration(
             hintText: 'Search accounts',
             hintStyle: const TextStyle(color: _muted, fontSize: 14),
@@ -586,7 +693,7 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
           ),
         ),
         const SizedBox(height: 14),
-        if (_salesAccountsLoading)
+        if (_salesAccountsLoading && visible.isEmpty)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 24),
             child: Center(child: CircularProgressIndicator()),
@@ -594,19 +701,66 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
         else if (visible.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 16),
-            child: Text(
-              _accountSearchQuery.trim().isNotEmpty
-                  ? 'No matches for your search.'
-                  : AuthDataHelper.isAdminUser()
-                  ? 'No accounts found.'
-                  : 'No customer accounts for your OwnerId yet.',
-              style: const TextStyle(fontSize: 13, color: _muted),
-            ),
+            child: _accountsLoadingMore
+                ? const Center(child: CircularProgressIndicator())
+                : Text(
+                    _accountSearchQuery.trim().isNotEmpty
+                        ? 'No matches for your search.'
+                        : (_salesAccountsError?.trim().isNotEmpty == true
+                            ? _salesAccountsError!.trim()
+                            : 'No accounts found.'),
+                    style: const TextStyle(fontSize: 13, color: _muted),
+                  ),
           )
-        else
+        else ...[
+          if (_accountTotalRecords > 0)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(
+                '${_salesAccounts.length} of $_accountTotalRecords accounts',
+                style: const TextStyle(fontSize: 12, color: _muted),
+              ),
+            ),
           ...visible.map(_accountTile),
+          if (_salesAccountsLoading || _accountsLoadingMore)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+        ],
       ],
     );
+  }
+
+  List<Widget> _accountDetailLines(SalesAccountChoice choice) {
+    final phone = choice.phone?.trim() ?? '';
+    final city = choice.billingCity?.trim() ?? '';
+    final state = choice.billingState?.trim() ?? '';
+    final country = choice.billingCountry?.trim() ?? '';
+    final place = [
+      city,
+      state,
+      country,
+    ].where((part) => part.isNotEmpty).join(', ');
+    final website = choice.website?.trim() ?? '';
+    final description = choice.description?.trim() ?? '';
+    final lines = <String>[
+      if (phone.isNotEmpty) phone,
+      if (place.isNotEmpty) place,
+      if (website.isNotEmpty) website,
+      if (description.isNotEmpty) description,
+    ];
+    return [
+      for (final line in lines) ...[
+        const SizedBox(height: 3),
+        Text(
+          line,
+          maxLines: line == description ? 2 : 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12, color: _muted, height: 1.3),
+        ),
+      ],
+    ];
   }
 
   Widget _accountTile(SalesAccountChoice choice) {
@@ -661,13 +815,11 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
                           color: _titleColor,
                         ),
                       ),
-                      if (choice.userType?.trim().isNotEmpty == true ||
-                          !AuthDataHelper.isAdminUser()) ...[
+                      ..._accountDetailLines(choice),
+                      if (choice.userType?.trim().isNotEmpty == true) ...[
                         const SizedBox(height: 4),
                         Text(
-                          (choice.userType?.trim().isNotEmpty == true)
-                              ? choice.userType!.trim()
-                              : choice.customerTierLabel,
+                          choice.userType!.trim(),
                           style: const TextStyle(
                             fontSize: 11,
                             color: _muted,

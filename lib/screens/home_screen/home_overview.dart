@@ -164,7 +164,7 @@ class HomeOverview extends StatelessWidget {
                 if (firstLoad)
                   const _ActivityChartSkeleton()
                 else
-                  _AccountActivityChart(stats: stats),
+                  AccountActivityChart(stats: stats),
                 const SizedBox(height: 22),
                 const Text(
                   'Our services',
@@ -224,7 +224,7 @@ class HomeTodayStats {
     required this.usingSampleQuotes,
   });
 
-  /// Quote tabs on Book: 0 all, 1 presented, 2 draft, 3 accepted.
+  /// Quote tabs on Book: 0 all, 1 presented, 2 draft, 3 accepted, 4 expired.
   static const acceptedQuoteFilter = 3;
   static const draftQuoteFilter = 2;
 
@@ -667,6 +667,7 @@ class _StatsSkeleton extends StatelessWidget {
 class _QuickActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
+    final isAdmin = AuthDataHelper.isAdminUser();
     final actions = [
       _Action(
         icon: Icons.local_shipping_outlined,
@@ -677,11 +678,22 @@ class _QuickActions extends StatelessWidget {
       ),
       _Action(
         icon: Icons.inventory_2_outlined,
-        label: 'My shipments',
+        label: isAdmin ? 'All shipments' : 'My shipments',
         color: const Color(0xFF0891B2),
         background: const Color(0xFFE0F7FA),
         onTap: () => HomeActions.openTrack(),
       ),
+      if (isAdmin)
+        _Action(
+          icon: Icons.fact_check_outlined,
+          label: 'Approvals',
+          color: const Color(0xFFEA580C),
+          background: const Color(0xFFFFF1E8),
+          onTap:
+              () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => PendingApprovals()),
+              ),
+        ),
       _Action(
         icon: Icons.payments_outlined,
         label: 'Search rates',
@@ -787,17 +799,6 @@ class _WorkspaceRow extends StatelessWidget {
         ),
       if (isAdmin)
         _Action(
-          icon: Icons.fact_check_outlined,
-          label: 'Approvals',
-          color: const Color(0xFFEA580C),
-          background: const Color(0xFFFFF1E8),
-          onTap:
-              () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => PendingApprovals()),
-              ),
-        ),
-      if (isAdmin)
-        _Action(
           icon: Icons.notifications_active_outlined,
           label: 'Push',
           color: const Color(0xFF7C3AED),
@@ -843,6 +844,7 @@ class _WorkspaceRow extends StatelessWidget {
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           for (final item in items) ...[
             SizedBox(width: 72, child: _QuickActionButton(action: item)),
@@ -866,10 +868,10 @@ class _ActivitySlice {
   });
 }
 
-class _AccountActivityChart extends StatelessWidget {
+class AccountActivityChart extends StatelessWidget {
   final HomeTodayStats stats;
 
-  const _AccountActivityChart({required this.stats});
+  const AccountActivityChart({required this.stats});
 
   static const _accepted = Color(0xFFC4B5FD);
   static const _booked = Color(0xFF8EBEF6);

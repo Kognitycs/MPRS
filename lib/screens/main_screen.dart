@@ -22,7 +22,7 @@ class MainScreen extends StatefulWidget {
   /// Book tab inner screen: 0 = Search Rates, 1 = Quotations.
   final int? initialBookTab;
 
-  /// Quotations filter: 0 = All, 1 = Draft, 2 = Accepted.
+  /// Quotations filter: 0 All, 1 Presented, 2 Draft, 3 Accepted, 4 Expired.
   final int? initialBookQuoteFilter;
 
   /// Shipments inner tab: 0 = Booked, 1 = In Progress.

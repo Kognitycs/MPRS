@@ -490,8 +490,8 @@ class SearchRouteController extends GetxController {
     if (type != 'internal' && !AuthDataHelper.isAdminUser()) {
       return true;
     }
-    final accountId = selectedSalesAccount.value?.accountIdForApi;
-    return accountId != null && accountId.isNotEmpty;
+    final choice = selectedSalesAccount.value;
+    return choice != null && !choice.isSelf;
   }
 
   String? get selectedCustomerAccountId =>
@@ -882,12 +882,15 @@ class SearchRouteController extends GetxController {
     }
 
     final choice = selectedSalesAccount.value;
-    final selectedAccount = choice?.accountIdForApi?.trim() ?? '';
-    final isInternal =
-        AuthDataHelper.getUserType().toLowerCase().trim() == 'internal';
+    final picksCustomer =
+        AuthDataHelper.getUserType().toLowerCase().trim() == 'internal' ||
+        AuthDataHelper.isAdminUser();
+    final selectedAccount = SalesAccountDirectory.toSalesforceAccountId18(
+      choice?.accountIdForApi ?? choice?.salesforceAccountId ?? choice?.id,
+    );
     final String userid;
-    if (isInternal) {
-      if (selectedAccount.isEmpty) {
+    if (picksCustomer) {
+      if (choice == null) {
         Get.snackbar('Required', 'Please select a customer account');
         return ApiResponse(
           statusCode: 400,
@@ -897,14 +900,28 @@ class SearchRouteController extends GetxController {
           }),
         );
       }
+      if (selectedAccount == null) {
+        Get.snackbar(
+          'Error',
+          'Selected account is missing an 18-character Salesforce account id',
+        );
+        return ApiResponse(
+          statusCode: 400,
+          data: jsonEncode({
+            'success': false,
+            'message': 'AccountId must be exactly 18 characters',
+          }),
+        );
+      }
       userid = selectedAccount;
     } else {
       userid =
-          selectedAccount.isNotEmpty
-              ? selectedAccount
-              : AuthDataHelper.getAccountId().trim();
+          SalesAccountDirectory.toSalesforceAccountId18(
+            AuthDataHelper.getAccountId(),
+          ) ??
+          '';
     }
-    if (userid.isEmpty) {
+    if (userid.length != 18) {
       Get.snackbar('Error', 'Account id missing for opportunity');
       return ApiResponse(
         statusCode: 400,

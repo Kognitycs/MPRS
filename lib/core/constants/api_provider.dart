@@ -637,7 +637,13 @@ class ApiProvider {
             .where((q) => !q.isTestQuoteData)
             .where((q) => !q.isEmptyOpportunityShellQuote)
             .where((q) => q.shouldShowInQuotationsList)
-            .where((q) => SavedQuotationsModel.isQuotationsTabStatus(q.status))
+            .where(
+              (q) =>
+                  SavedQuotationsModel.isDraftStatus(q.status) ||
+                  SavedQuotationsModel.isPendingStatus(q.status) ||
+                  SavedQuotationsModel.isAcceptedStatus(q.status) ||
+                  SavedQuotationsModel.isExpiredStatus(q.status),
+            )
             .where((q) {
               final id = q.id?.trim() ?? '';
               return id.isEmpty || !bookedQuoteIds.contains(id);

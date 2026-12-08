@@ -212,10 +212,35 @@ class ApiConstants {
   static String get opportunityAccounts =>
       '$baseUrl/user/opportunity/accounts';
 
-  /// Every Salesforce account (admin Search Rates). No user list.
-  static String get allSalesforceAccounts =>
-      '$baseUrl/user/getData?sfQuery='
-      'SELECT+Id,Name+FROM+Account+ORDER+BY+Name';
+  /// Paged account search from the MongoDB cache.
+  ///
+  /// Admin, superAdmin, and internal users. [search] matches the account name.
+  /// [country] and [city] narrow the same list. An empty [search] returns the
+  /// first page of every account.
+  static String accountSearch({
+    String? search,
+    int page = 1,
+    int limit = 50,
+    String? country,
+    String? city,
+  }) {
+    final params = <String, String>{
+      'search': search?.trim() ?? '',
+      'page': '${page < 1 ? 1 : page}',
+      'limit': '${limit < 1 ? 50 : limit}',
+    };
+    final countryText = country?.trim() ?? '';
+    if (countryText.isNotEmpty) params['country'] = countryText;
+    final cityText = city?.trim() ?? '';
+    if (cityText.isNotEmpty) params['city'] = cityText;
+    final query = params.entries
+        .map(
+          (entry) =>
+              '${Uri.encodeQueryComponent(entry.key)}=${Uri.encodeComponent(entry.value)}',
+        )
+        .join('&');
+    return '$baseUrl/users/accounts/search?$query';
+  }
 
   /// Account rows owned by Salesforce User Id (005…).
   static String salesforceAccountsByOwnerId(String ownerId) {
@@ -247,6 +272,7 @@ class ApiConstants {
       '$quoteContainerSelectFields,'
       'Opportunity.Name,Opportunity.Opp_From_RMS_App__c,Account.Name,AccountId '
       'FROM+Quote+WHERE+Opportunity.Opp_From_RMS_App__c=true '
+      "AND+Status+IN+('Draft','Presented','Accepted','Expired') "
       'ORDER+BY+CreatedDate+DESC';
 
   /// Admin bookings (Booked tab): orders on RMS app opportunities.

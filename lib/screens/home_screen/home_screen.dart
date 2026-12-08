@@ -400,7 +400,7 @@ class _HomeScreenState extends State<HomeScreen> {
               Padding(
                 padding: const EdgeInsets.all(12.0),
                 child: Text(
-                  "v1.0.0",
+                  "v1.2.1",
                   style: TextStyle(color: Colors.grey[700]),
                 ),
               ),

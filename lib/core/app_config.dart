@@ -35,7 +35,20 @@ class AppConfig {
       _packageName == 'com.mobile.mprs_android.test' ||
       _packageName.endsWith('.test');
 
-  static String get domain => isTestBuild ? _stagingDomain : _productionDomain;
+  /// Staging test package (`*.test` → [domain] `tech.mprsshipping.com`).
+  ///
+  /// Branch payload fields that the two hosts accept differently on
+  /// [isStaging] / [isProduction]. Example: create-quote line items send
+  /// `Pricebook2Id` and `TaxPercent` on staging only; production rejects both.
+  static bool get isStaging => isTestBuild;
+
+  /// Production package (no `.test` suffix → [domain] `genie.mprsshipping.com`).
+  static bool get isProduction => !isTestBuild;
+
+  /// `staging` or `production`. Use in logs when a request shape depends on the host.
+  static String get environmentName => isStaging ? 'staging' : 'production';
+
+  static String get domain => isStaging ? _stagingDomain : _productionDomain;
 
   /// API root, e.g. `https://tech.mprsshipping.com/api` (test).
   static String get baseUrl => '$domain/api';

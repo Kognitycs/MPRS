@@ -6,6 +6,7 @@ import 'package:mprs_android/core/constants/api_constants.dart';
 import 'package:mprs_android/core/constants/app_colors.dart';
 import 'package:mprs_android/core/utils/loader.dart';
 import 'package:mprs_android/model/all_users_response.dart';
+import 'package:mprs_android/model/common/user_data.dart';
 import 'package:mprs_android/screens/user/add_user_screen.dart';
 import 'package:mprs_android/screens/user/user_cache.dart';
 import 'package:mprs_android/service/http_client_helper.dart';
@@ -149,29 +150,75 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         Loader.show();
       });
       // Use mapped userType for API
-      String url = "${ApiConstants.allUsers}?page=$nextPage";
-      final apiUserType = userRoleApiMap[type] ?? "";
-      if (apiUserType.isNotEmpty && type != "Deleted Users") {
-        url += "&userType=$apiUserType";
-      }
-      if (type == "Deleted Users") {
-        url += "&isActive=false";
-      }
+      final urls = _userListUrls(type, nextPage);
       debugPrint("[UserManagement] Fetching users for tab: $type");
-      debugPrint("[UserManagement] API URL: $url");
-      final response = await HttpClientHelper.getWithBearer(
-        url,
-        AuthDataHelper.getToken(),
+      for (final url in urls) {
+        debugPrint("[UserManagement] API URL: $url");
+      }
+      var responses = await Future.wait(
+        urls.map(
+          (url) => HttpClientHelper.getWithBearer(
+            url,
+            AuthDataHelper.getToken(),
+          ),
+        ),
       );
+      // Staging rejects userType=Admin with HTTP 400. Production accepts it.
+      // Fall back to the full list and keep admin roles on the device.
+      var adminFromFullList = false;
+      if (type == 'Admin' &&
+          !responses.any((item) => item.statusCode == 200)) {
+        debugPrint(
+          '[UserManagement] Admin userType filter rejected, using all users',
+        );
+        final fallback = await HttpClientHelper.getWithBearer(
+          '${ApiConstants.allUsers}?page=$nextPage',
+          AuthDataHelper.getToken(),
+        );
+        responses = [fallback];
+        adminFromFullList = true;
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         Loader.hide();
       });
 
-      if (response.statusCode == 200) {
-        debugPrint("[UserManagement] API response for $type: ${response.data}");
-        final data = AllUsersResponse.fromJson(jsonDecode(response.data));
+      if (responses.any((item) => item.statusCode == 200)) {
+        final pages = <AllUsersResponse>[];
+        for (final item in responses) {
+          if (item.statusCode != 200) continue;
+          debugPrint("[UserManagement] API response for $type: ${item.data}");
+          try {
+            final decoded = jsonDecode(item.data);
+            if (decoded is! Map<String, dynamic>) continue;
+            if (decoded['data'] is! List) continue;
+            pages.add(AllUsersResponse.fromJson(decoded));
+          } catch (e) {
+            debugPrint("[UserManagement] skip user page: $e");
+          }
+        }
+        if (pages.isEmpty) {
+          UserCache.setIsLoading(type, false);
+          setState(() {});
+          return;
+        }
+        final data = pages.first;
+        final incoming = <UserData>[];
+        final seen = <String>{};
+        for (final page in pages) {
+          for (final user in page.data) {
+            if (type == 'Admin' &&
+                !(adminFromFullList
+                    ? _isAdminFamily(user.userType)
+                    : _keepAdminTabUser(user))) {
+              continue;
+            }
+            final id = user.userId?.trim() ?? '';
+            if (id.isNotEmpty && !seen.add(id)) continue;
+            incoming.add(user);
+          }
+        }
         if (!loadMore) UserCache.clearUsers(type);
-        final merged = [...UserCache.getUsers(type), ...data.data];
+        final merged = [...UserCache.getUsers(type), ...incoming];
         merged.sort((a, b) {
           final nameA =
               '${a.firstName ?? ''} ${a.lastName ?? ''}'.trim().toLowerCase();
@@ -181,7 +228,12 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         });
         UserCache.setUsers(type, merged);
         UserCache.setPage(type, data.page);
-        UserCache.setTotalPages(type, data.totalPages);
+        UserCache.setTotalPages(
+          type,
+          pages.map((page) => page.totalPages).fold<int>(1, (max, value) {
+            return value > max ? value : max;
+          }),
+        );
       }
     } catch (e) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -192,6 +244,37 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
 
     UserCache.setIsLoading(type, false);
     setState(() {});
+  }
+
+  List<String> _userListUrls(String type, int page) {
+    if (type == 'Deleted Users') {
+      return ['${ApiConstants.allUsers}?page=$page&isActive=false'];
+    }
+    if (type == 'Admin') {
+      return [
+        '${ApiConstants.allUsers}?page=$page&userType=Admin',
+        '${ApiConstants.allUsers}?page=$page&userType=admin',
+        '${ApiConstants.allUsers}?page=$page&userType=superadmin',
+      ];
+    }
+    final apiUserType = userRoleApiMap[type] ?? '';
+    if (apiUserType.isEmpty) return ['${ApiConstants.allUsers}?page=$page'];
+    return ['${ApiConstants.allUsers}?page=$page&userType=$apiUserType'];
+  }
+
+  bool _isAdminFamily(String? userType) {
+    final type = userType?.trim().toLowerCase() ?? '';
+    return type == 'admin' ||
+        type == 'superadmin' ||
+        type == 'administrator';
+  }
+
+  /// Admin tab keeps admin roles, including rows the admin query returns
+  /// without a type label. Other roles stay on their own tabs.
+  bool _keepAdminTabUser(UserData user) {
+    final type = user.userType?.trim() ?? '';
+    if (type.isEmpty) return true;
+    return _isAdminFamily(type);
   }
 
   Future<void> _refreshUsers({String? userType}) async {

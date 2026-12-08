@@ -1,20 +1,21 @@
 import 'dart:convert';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 import 'package:intl/intl.dart';
+import 'package:mprs_android/controller/booking_controller.dart';
+import 'package:mprs_android/controller/saved_quotations_controller.dart';
 import 'package:mprs_android/core/auth_data_helper.dart';
 import 'package:mprs_android/core/constants/api_constants.dart';
 import 'package:mprs_android/core/constants/app_colors.dart';
-import 'package:mprs_android/model/admin_user_count_model.dart';
+import 'package:mprs_android/screens/home_screen/home_overview.dart';
+import 'package:mprs_android/screens/report_analysis/admin_user_count_section.dart';
 import 'package:mprs_android/model/port_model.dart';
-import 'package:mprs_android/service/admin_booking_counts_service.dart';
 import 'package:mprs_android/service/http_client_helper.dart';
 import 'package:mprs_android/service/port_service.dart';
 import 'package:mprs_android/service/internal_home_stats_service.dart';
 import 'package:mprs_android/service/sales_account_directory.dart';
 import 'package:mprs_android/widget/common_appbar.dart';
-import 'package:mprs_android/widget/inline_dropdown_overlay.dart';
-
 class AnalyticsReportScreen extends StatefulWidget {
   const AnalyticsReportScreen({super.key});
 
@@ -23,17 +24,6 @@ class AnalyticsReportScreen extends StatefulWidget {
 }
 
 class _AnalyticsReportScreenState extends State<AnalyticsReportScreen> {
-  static const _reachFilterOptions = [
-    'All time',
-    'This week',
-    'This month',
-    'This year',
-  ];
-
-  // ---------- Bookings analytics (this year only) ----------
-  Map<String, int> _bookingCounts = AdminBookingCountsService.emptyCounts();
-  bool isBookingLoading = false;
-
   // ---------- Routes ----------
   List<Map<String, dynamic>> routeData = [];
   bool isRouteLoading = false;
@@ -41,13 +31,11 @@ class _AnalyticsReportScreenState extends State<AnalyticsReportScreen> {
   String _selectedDestination = '';
   List<PortModel> _allPorts = [];
 
-  // ---------- User analytics (admin/user/count) ----------
-  AdminUserCountResult _userCount = AdminUserCountResult.empty;
-  bool isUserCountLoading = false;
-  String _reachFilter = 'All time';
+  int _userCountNonce = 0;
   final _countNumberFormat = NumberFormat('#,###');
 
-  bool get _isInternalSalesUser => AuthDataHelper.isInternalUser();
+  bool get _isInternalSalesUser =>
+      AuthDataHelper.getUserType().toLowerCase().trim() == 'internal';
 
   InternalHomeStats _internalStats = InternalHomeStats.empty;
   bool _internalLoading = false;
@@ -61,8 +49,6 @@ class _AnalyticsReportScreenState extends State<AnalyticsReportScreen> {
     if (_isInternalSalesUser) {
       _loadInternalAnalytics();
     } else {
-      _fetchUserCount();
-      _fetchBookingCounts();
       _fetchRouteReports();
     }
   }
@@ -86,139 +72,6 @@ class _AnalyticsReportScreenState extends State<AnalyticsReportScreen> {
       });
     } finally {
       if (mounted) setState(() => _internalLoading = false);
-    }
-  }
-
-  Future<void> _fetchBookingCounts({bool forceRefresh = false}) async {
-    setState(() => isBookingLoading = true);
-    try {
-      final counts = await AdminBookingCountsService.fetchForPeriod(
-        BookingAnalyticsPeriod.thisYear,
-        forceRefresh: forceRefresh,
-      );
-      if (!mounted) return;
-      setState(() => _bookingCounts = counts);
-    } catch (e, st) {
-      debugPrint('❌ _fetchBookingCounts error: $e');
-      debugPrint('$st');
-    } finally {
-      if (mounted) setState(() => isBookingLoading = false);
-    }
-  }
-
-  /// `{ "count": N, "message": "..." }` — omit [userType] for all users, `VIP` for VIP.
-  Future<AdminUserCountResponse> _fetchCountForUserType({
-    String? userType,
-    DateTime? fromDate,
-    DateTime? toDate,
-  }) async {
-    final label =
-        userType?.trim().isNotEmpty == true ? userType!.trim() : 'ALL';
-    final url = ApiConstants.adminUserCount(
-      userType: userType,
-      fromDate: fromDate,
-      toDate: toDate,
-    );
-
-    debugPrint('══════════ admin/user/count ══════════');
-    debugPrint('📡 URL: $url');
-    debugPrint('👤 userType: $label');
-    if (fromDate != null) {
-      debugPrint('📅 fromDate: ${fromDate.toIso8601String().split('T').first}');
-    }
-    if (toDate != null) {
-      debugPrint('📅 toDate: ${toDate.toIso8601String().split('T').first}');
-    }
-
-    try {
-      final response = await HttpClientHelper.getWithBearer(
-        url,
-        AuthDataHelper.getToken(),
-      );
-
-      debugPrint('📥 HTTP status: ${response.statusCode}');
-      debugPrint('📥 raw body: ${response.data}');
-
-      if (response.statusCode != 200) {
-        debugPrint('❌ user/count failed for $label (${response.statusCode})');
-        return AdminUserCountResponse(userType: label);
-      }
-
-      final decoded = jsonDecode(response.data);
-      final parsed = AdminUserCountResponse.fromJson(decoded, userType: label);
-
-      debugPrint('✅ parsed [$label] count=${parsed.count}');
-      debugPrint('✅ parsed [$label] message=${parsed.message}');
-      debugPrint('══════════════════════════════════════');
-
-      return parsed;
-    } catch (e, st) {
-      debugPrint('❌ user/count error [$label]: $e');
-      debugPrint('$st');
-      debugPrint('══════════════════════════════════════');
-      return AdminUserCountResponse(userType: label);
-    }
-  }
-
-  Future<void> _fetchUserCount() async {
-    setState(() => isUserCountLoading = true);
-    try {
-      final period = ReachAnalyticsPeriod.fromLabel(_reachFilter);
-      final fromDate = period.fromDate;
-      final toDate = period.toDate;
-
-      debugPrint('🔄 Fetching user counts (${period.label})');
-
-      final results = await Future.wait([
-        _fetchCountForUserType(fromDate: fromDate, toDate: toDate),
-        _fetchCountForUserType(
-          userType: 'VIP',
-          fromDate: fromDate,
-          toDate: toDate,
-        ),
-        _fetchCountForUserType(
-          userType: 'External',
-          fromDate: fromDate,
-          toDate: toDate,
-        ),
-        _fetchCountForUserType(
-          userType: 'VVIP',
-          fromDate: fromDate,
-          toDate: toDate,
-        ),
-      ]);
-
-      final allResult = results[0];
-      final vipResult = results[1];
-      final externalResult = results[2];
-      final vvipResult = results[3];
-
-      final aggregated = AdminUserCountResult(
-        allUsers: allResult.count,
-        vipUsers: vipResult.count,
-        newCustomer: externalResult.count,
-        repeatedCustomer: vvipResult.count,
-      );
-
-      debugPrint('📊 Aggregated user analytics (${period.label}):');
-      debugPrint('   All user (no userType): ${aggregated.allUsers}');
-      debugPrint('   VIP user (userType=VIP): ${aggregated.vipUsers}');
-      debugPrint(
-        '   Total Reach — New Customer (External): ${aggregated.newCustomer}',
-      );
-      debugPrint(
-        '   Total Reach — Repeated (VVIP): ${aggregated.repeatedCustomer}',
-      );
-
-      if (!mounted) return;
-      setState(() => _userCount = aggregated);
-    } catch (e, st) {
-      debugPrint('❌ _fetchUserCount error: $e');
-      debugPrint('$st');
-    } finally {
-      if (mounted) {
-        setState(() => isUserCountLoading = false);
-      }
     }
   }
 
@@ -325,14 +178,11 @@ class _AnalyticsReportScreenState extends State<AnalyticsReportScreen> {
             _isInternalSalesUser
                 ? _loadInternalAnalytics
                 : () async {
-                  await Future.wait([
-                    _fetchUserCount(),
-                    _fetchBookingCounts(forceRefresh: true),
-                    _fetchRouteReports(
-                      origin: _selectedOrigin,
-                      destination: _selectedDestination,
-                    ),
-                  ]);
+                  setState(() => _userCountNonce++);
+                  await _fetchRouteReports(
+                    origin: _selectedOrigin,
+                    destination: _selectedDestination,
+                  );
                 },
         child: SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
@@ -344,41 +194,11 @@ class _AnalyticsReportScreenState extends State<AnalyticsReportScreen> {
                     : Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: userStatCard(
-                      title: "All user",
-                      value: _formatCount(
-                        _userCount.allUsers,
-                        loading: isUserCountLoading,
-                      ),
-                      icon: Icons.group,
-                      iconBgColor: const Color(0xFFDDE6FF),
-                      iconColor: const Color(0xFF6479FF),
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: userStatCard(
-                      title: "VIP user",
-                      value: _formatCount(
-                        _userCount.vipUsers,
-                        loading: isUserCountLoading,
-                      ),
-                      icon: Icons.groups_3,
-                      iconBgColor: const Color(0xFFFFE4E4),
-                      iconColor: const Color(0xFFFF4A4A),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              _buildTotalReachCard(),
+              AdminUserCountSection(refreshNonce: _userCountNonce),
               const SizedBox(height: 10),
               _topReachRout(),
               const SizedBox(height: 10),
-              _buildBookingCard(),
+              _buildActivityChart(),
               const SizedBox(height: 20),
             ],
           ),
@@ -574,134 +394,42 @@ class _AnalyticsReportScreenState extends State<AnalyticsReportScreen> {
     );
   }
 
-  // ─────────────────────────────────────────
-  // BOOKING CARD
-  // ─────────────────────────────────────────
-  Widget _buildBookingCard() {
-    final colorMap = {
-      'Delivered': AppColors.darkGray,
-      'Shipped': AppColors.main,
-      'Cancelled': AppColors.lightGrey,
-      'Scheduled': AppColors.orange,
-    };
-
-    final bookingCounts = AdminBookingCountsService.orderedCounts(
-      _bookingCounts,
-    );
-    final pieSlices = AdminBookingCountsService.pieSliceValues(bookingCounts);
-    final total = AdminBookingCountsService.totalOf(bookingCounts);
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE4E7EC)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Bookings',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-              ),
-              Text(
-                'This year',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  color: Colors.grey.shade600,
+  Widget _buildActivityChart() {
+    if (!Get.isRegistered<BookingController>(tag: 'all_bookings')) {
+      Get.put(BookingController(), tag: 'all_bookings');
+    }
+    if (!Get.isRegistered<SavedQuotationsController>()) {
+      Get.put(SavedQuotationsController());
+    }
+    return GetBuilder<BookingController>(
+      tag: 'all_bookings',
+      builder: (bookings) {
+        return GetBuilder<SavedQuotationsController>(
+          builder: (quotes) {
+            final stats = HomeTodayStats.from(
+              bookings: bookings,
+              quotes: quotes,
+            );
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Your activity',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          isBookingLoading
-              ? const SizedBox(
-                height: 200,
-                child: Center(child: CircularProgressIndicator()),
-              )
-              : SizedBox(
-                height: 200,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    PieChart(
-                      PieChartData(
-                        sectionsSpace: 2,
-                        centerSpaceRadius: 60,
-                        sections:
-                            pieSlices.isEmpty
-                                ? [
-                                  PieChartSectionData(
-                                    color: AppColors.lightGrey,
-                                    value: 1,
-                                    title: '',
-                                    radius: 50,
-                                  ),
-                                ]
-                                : pieSlices.map((entry) {
-                                  return PieChartSectionData(
-                                    color: colorMap[entry.key],
-                                    value: entry.value,
-                                    title: '',
-                                    radius: 50,
-                                  );
-                                }).toList(),
-                      ),
-                    ),
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          _formatCount(total, loading: isBookingLoading),
-                          style: const TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const Text(
-                          'Bookings',
-                          style: TextStyle(color: Colors.grey, fontSize: 13),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-          const SizedBox(height: 20),
-          Wrap(
-            spacing: 20,
-            runSpacing: 8,
-            children:
-                bookingCounts.entries.map((entry) {
-                  return _legend(
-                    '${entry.key} (${entry.value})',
-                    colorMap[entry.key]!,
-                  );
-                }).toList(),
-          ),
-        ],
-      ),
+                const SizedBox(height: 12),
+                AccountActivityChart(stats: stats),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 
-  // ─────────────────────────────────────────
-  // TOP REACHED ROUTES CARD
-  // ─────────────────────────────────────────
   Widget _topReachRout({bool internalMode = false}) {
     final rows = internalMode ? _internalRouteData : routeData;
     final routeLoading = internalMode ? _internalLoading : isRouteLoading;
-
-    final maxCount =
-        !internalMode && rows.isNotEmpty
-            ? rows
-                .map((e) => e['count'] as int)
-                .reduce((a, b) => a > b ? a : b)
-            : 1;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -801,9 +529,7 @@ class _AnalyticsReportScreenState extends State<AnalyticsReportScreen> {
                           if (internalMode) {
                             return _internalSearchRouteRow(label, count);
                           }
-                          final percent =
-                              (count / maxCount * 100).clamp(0, 100).toDouble();
-                          return _routeBar(label, percent, count);
+                          return _routeBar(label, count);
                         })
                         .toList(),
               ),
@@ -869,54 +595,39 @@ class _AnalyticsReportScreenState extends State<AnalyticsReportScreen> {
     );
   }
 
-  Widget _routeBar(String label, double percent, int count) {
+  Widget _routeBar(String label, int count) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(
         children: [
-          SizedBox(
-            width: 90,
+          Expanded(
             child: Text(
               label,
-              maxLines: 2,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11, color: AppColors.main),
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: Color(0xFF344054),
+              ),
             ),
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final barWidth = constraints.maxWidth * (percent / 100);
-                return Stack(
-                  children: [
-                    Container(
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: AppColors.lightGrey.withOpacity(0.3),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                    ),
-                    Container(
-                      height: 8,
-                      width: barWidth,
-                      decoration: BoxDecoration(
-                        color: AppColors.main,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                    ),
-                  ],
-                );
-              },
+          const SizedBox(width: 10),
+          Container(
+            width: 28,
+            height: 3,
+            decoration: BoxDecoration(
+              color: const Color(0xFFBFDBFE),
+              borderRadius: BorderRadius.circular(2),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 10),
           Text(
             count.toString(),
             style: const TextStyle(
-              fontSize: 12,
+              fontSize: 13,
               fontWeight: FontWeight.w600,
-              color: Colors.black54,
+              color: Color(0xFF344054),
             ),
           ),
         ],
@@ -963,122 +674,6 @@ class _AnalyticsReportScreenState extends State<AnalyticsReportScreen> {
           Text(
             value,
             style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTotalReachCard() {
-    final newCount = _userCount.newCustomer.toDouble();
-    final repeatCount = _userCount.repeatedCustomer.toDouble();
-    final centerTotal = _userCount.totalReach;
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE4E7EC)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Total Reach',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-              ),
-              SizedBox(
-                width: 130,
-                child: InlineDropdownOverlay(
-                  key: ValueKey(_reachFilter),
-                  items: _reachFilterOptions,
-                  selectedItem: _reachFilter,
-                  onChanged: (value) {
-                    if (_reachFilter == value) return;
-                    setState(() => _reachFilter = value);
-                    _fetchUserCount();
-                  },
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          isUserCountLoading
-              ? const SizedBox(
-                height: 200,
-                child: Center(child: CircularProgressIndicator()),
-              )
-              : SizedBox(
-                height: 200,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    PieChart(
-                      PieChartData(
-                        centerSpaceRadius: 50,
-                        sections: [
-                          PieChartSectionData(
-                            color: AppColors.main,
-                            value: newCount == 0 ? 0.0001 : newCount,
-                            title: '',
-                            radius: 50,
-                          ),
-                          PieChartSectionData(
-                            color: AppColors.greyBlue,
-                            value: repeatCount == 0 ? 0.0001 : repeatCount,
-                            title: '',
-                            radius: 50,
-                          ),
-                        ],
-                      ),
-                    ),
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          _formatCount(
-                            centerTotal,
-                            loading: isUserCountLoading,
-                          ),
-                          style: const TextStyle(
-                            fontSize: 23,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-          const SizedBox(height: 20),
-          Center(
-            child: Wrap(
-              spacing: 20,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
-              children: [
-                _reachLegend(
-                  "New Customer",
-                  _formatCount(
-                    _userCount.newCustomer,
-                    loading: isUserCountLoading,
-                  ),
-                  AppColors.main,
-                ),
-                _reachLegend(
-                  "Repeated",
-                  _formatCount(
-                    _userCount.repeatedCustomer,
-                    loading: isUserCountLoading,
-                  ),
-                  AppColors.greyBlue,
-                ),
-              ],
-            ),
           ),
         ],
       ),

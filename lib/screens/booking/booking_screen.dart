@@ -13,7 +13,7 @@ import 'package:mprs_android/widget/common_appbar.dart';
 
 enum BookingScreenMode { book, shipments }
 
-enum _InProgressQuoteFilter { all, presented, draft, accepted }
+enum _InProgressQuoteFilter { all, presented, draft, accepted, expired }
 
 class BookingScreen extends StatefulWidget {
   final BookingScreenMode mode;
@@ -21,7 +21,7 @@ class BookingScreen extends StatefulWidget {
   /// Kept for callers. Book mode always opens quotations.
   final int? initialSelectedTab;
 
-  /// Quotations filter: 0 = All, 1 = Draft, 2 = Accepted.
+  /// Quotations filter: 0 All, 1 Presented, 2 Draft, 3 Accepted, 4 Expired.
   final int? initialQuoteFilterIndex;
 
   const BookingScreen({
@@ -108,17 +108,25 @@ class _BookingScreenState extends State<BookingScreen>
     // "setState() or markNeedsBuild() called during build" on Obx.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (widget.mode == BookingScreenMode.shipments) {
-        if (selectedTab == 1) {
-          controller.getInProgressBookings();
-        } else {
-          controller.getConfirmedBookings();
-        }
-      } else if (widget.mode == BookingScreenMode.book &&
-          (selectedTab == 1 || _isAdminUser)) {
-        controller.getInProgressBookings();
-      }
+      _refreshCurrentList();
     });
+  }
+
+  /// Reloads the list for the tab on screen. Book mode is the quotations
+  /// filters (All, Presented, Draft, Accepted, Expired), which share one fetch.
+  Future<void> _refreshCurrentList() async {
+    if (_isCurrentTabLoading()) return;
+    if (widget.mode == BookingScreenMode.shipments) {
+      if (selectedTab == 1) {
+        await controller.getInProgressBookings();
+      } else {
+        await controller.getConfirmedBookings();
+      }
+      return;
+    }
+    if (selectedTab == 1 || _isAdminUser) {
+      await controller.getInProgressBookings();
+    }
   }
 
   @override
@@ -152,7 +160,10 @@ class _BookingScreenState extends State<BookingScreen>
     return Scaffold(
       backgroundColor: _pageBg,
       appBar: CommonAppBar(
-        title: isBookMode ? 'Saved Quotations' : 'My Shipments',
+        title:
+            isBookMode
+                ? 'Saved Quotations'
+                : (_isAdminUser ? 'All Shipments' : 'My Shipments'),
       ),
       body: Column(
         children: [
@@ -316,10 +327,15 @@ class _BookingScreenState extends State<BookingScreen>
             ),
             child: child,
           ),
-      child: ListView.builder(
-        itemCount: itemCount,
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-        itemBuilder: (context, index) => itemBuilder(index),
+      child: RefreshIndicator(
+        color: _navy,
+        onRefresh: _refreshCurrentList,
+        child: ListView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          itemCount: itemCount,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+          itemBuilder: (context, index) => itemBuilder(index),
+        ),
       ),
     );
   }
@@ -371,6 +387,9 @@ class _BookingScreenState extends State<BookingScreen>
               return SavedQuotationsModel.isDraftStatus(status);
             case _InProgressQuoteFilter.accepted:
               return SavedQuotationsModel.isAcceptedStatus(status);
+            case _InProgressQuoteFilter.expired:
+              if (!_isRealInProgressQuote(booking, ctrl)) return false;
+              return SavedQuotationsModel.isExpiredStatus(status);
           }
         }).toList();
     return Records.keepLatestPerOpportunity(Records.sortNewestFirst(filtered));
@@ -414,6 +433,7 @@ class _BookingScreenState extends State<BookingScreen>
     final price = _quotePriceLabel(booking, ctrl);
     final showOtherCharges = _quoteShowsOtherCharges(booking, ctrl);
     final status = _quoteStatus(booking, ctrl);
+    final quoteNo = _trimText(booking.quoteName ?? adminSeed?.name);
     final route = [
       if (pol.isNotEmpty) pol,
       if (pod.isNotEmpty) pod,
@@ -490,6 +510,19 @@ class _BookingScreenState extends State<BookingScreen>
                             _quoteStatusBadge(status),
                           ],
                         ),
+                        if (quoteNo.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            quoteNo,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF667085),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 12),
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.end,
@@ -660,6 +693,10 @@ class _BookingScreenState extends State<BookingScreen>
       label = 'Draft';
       background = const Color(0xFFE8F0FE);
       foreground = const Color(0xFF1D4ED8);
+    } else if (SavedQuotationsModel.isExpiredStatus(status)) {
+      label = 'Expired';
+      background = const Color(0xFFFEE2E2);
+      foreground = const Color(0xFFB91C1C);
     } else {
       return const SizedBox.shrink();
     }
@@ -788,20 +825,24 @@ class _BookingScreenState extends State<BookingScreen>
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: _border, width: 0.5),
       ),
-      child: Row(
-        children:
-            _InProgressQuoteFilter.values.map((filter) {
-              final index = filter.index;
-              final active = _inProgressFilterController.index == index;
-              return Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children:
+              _InProgressQuoteFilter.values.map((filter) {
+                final index = filter.index;
+                final active = _inProgressFilterController.index == index;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
                   child: GestureDetector(
                     onTap: () => _inProgressFilterController.animateTo(index),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 220),
                       curve: Curves.easeInOut,
-                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 11,
+                      ),
                       decoration: BoxDecoration(
                         color: active ? _navy : Colors.transparent,
                         borderRadius: BorderRadius.circular(11),
@@ -813,9 +854,9 @@ class _BookingScreenState extends State<BookingScreen>
                           _InProgressQuoteFilter.presented => 'Presented',
                           _InProgressQuoteFilter.draft => 'Draft',
                           _InProgressQuoteFilter.accepted => 'Accepted',
+                          _InProgressQuoteFilter.expired => 'Expired',
                         },
                         maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
@@ -825,9 +866,9 @@ class _BookingScreenState extends State<BookingScreen>
                       ),
                     ),
                   ),
-                ),
-              );
-            }).toList(),
+                );
+              }).toList(),
+        ),
       ),
     );
   }
@@ -1191,10 +1232,20 @@ class _BookingScreenState extends State<BookingScreen>
   }
 
   Widget _buildEmptyState() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
+    return RefreshIndicator(
+      color: _navy,
+      onRefresh: _refreshCurrentList,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          return ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
           Container(
             width: 72,
             height: 72,
@@ -1235,7 +1286,13 @@ class _BookingScreenState extends State<BookingScreen>
               ],
             ),
           ),
-        ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1266,53 +1323,74 @@ class _BookingScreenState extends State<BookingScreen>
         actionLabel = 'Reserve Your Space';
         onAction = _navigateToShipmentsTab;
         break;
+      case _InProgressQuoteFilter.expired:
+        message = 'No Expired Quotes';
+        actionLabel = 'Ship rates';
+        onAction = _navigateToSearchRates;
+        break;
     }
 
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 72,
-              height: 72,
-              decoration: BoxDecoration(
-                color: _navyLight,
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.description_outlined,
-                size: 32,
-                color: _navy,
-              ),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: Color(0xFF374151),
-              ),
-            ),
-            const SizedBox(height: 8),
-            GestureDetector(
-              onTap: onAction,
-              child: Text(
-                actionLabel,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: _navy,
-                  decoration: TextDecoration.underline,
+    return RefreshIndicator(
+      color: _navy,
+      onRefresh: _refreshCurrentList,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          return ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Container(
+                          width: 72,
+                          height: 72,
+                          decoration: BoxDecoration(
+                            color: _navyLight,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.description_outlined,
+                            size: 32,
+                            color: _navy,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          message,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF374151),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        GestureDetector(
+                          onTap: onAction,
+                          child: Text(
+                            actionLabel,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: _navy,
+                              decoration: TextDecoration.underline,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ],
-        ),
+            ],
+          );
+        },
       ),
     );
   }

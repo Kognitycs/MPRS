@@ -101,13 +101,6 @@ class _QuoteLineItem {
     );
   }
 
-  /// GST slab per line: 18% (ocean freight) or 5% (other charges) unless user picked on Price step.
-  int get resolvedTaxSlab {
-    final t = taxPercent;
-    if (t != null && (t == 5 || t == 18)) return t.round();
-    return defaultTaxPercentForProduct(productName).round();
-  }
-
   /// Full line map (debug / local use).
   Map<String, dynamic> toJson() {
     return {
@@ -124,20 +117,22 @@ class _QuoteLineItem {
     };
   }
 
-  /// `POST /user/create/quote`. Every line uses the selected rate's Pricebook2Id.
-  /// The server maps Product2Id to an active entry in that book and keeps these prices.
-  /// UnitPrice and ListPrice follow the sell price. TaxPercent is the line GST slab.
-  Map<String, dynamic> toCreateQuoteJson({
-    required String quotePricebook2Id,
-  }) {
+  /// `POST /user/create/quote`. UnitPrice and ListPrice follow the sell price.
+  ///
+  /// Production rejects `Pricebook2Id` and `TaxPercent` on line items.
+  /// Staging still accepts both. The quote header keeps `Pricebook2Id` on either host.
+  /// Gate new host-specific fields the same way: [AppConfig.isProduction] / [AppConfig.isStaging].
+  Map<String, dynamic> toCreateQuoteJson() {
     final bookPrice = finalBuyingPrice.round();
     final sell = finalSellingPrice.round();
     // Salesforce line total is UnitPrice × Quantity, so both prices follow the sell.
     final unit = sell > 0 ? sell : bookPrice;
+    final bookId = pricebook2Id?.trim();
     return {
       'Product2Id': product2Id,
       'PricebookEntryId': pricebookEntryId,
-      'Pricebook2Id': quotePricebook2Id.trim(),
+      if (AppConfig.isStaging && bookId != null && bookId.isNotEmpty)
+        'Pricebook2Id': bookId,
       'Product': productName,
       'Quantity': quantity,
       'UnitPrice': unit,
@@ -146,7 +141,8 @@ class _QuoteLineItem {
       'finalBuyingPrice': bookPrice,
       'chargeType': chargeType,
       'currency': currency,
-      'TaxPercent': resolvedTaxSlab,
+      if (AppConfig.isStaging && taxPercent != null)
+        'TaxPercent': taxPercent!.round(),
     };
   }
 }
@@ -714,12 +710,12 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
     return 'Origin Charges';
   }
 
-  /// User-entered goods value, or null when the field is left empty.
-  int? _parsedGoodsValue() {
+  /// User-entered goods value. An empty field is sent as 0.
+  int _parsedGoodsValue() {
     final text = goodsValueController.text.trim();
-    if (text.isEmpty) return null;
+    if (text.isEmpty) return 0;
     final value = double.tryParse(text);
-    if (value == null || value < 0) return null;
+    if (value == null || value < 0) return 0;
     return value.round();
   }
 
@@ -972,12 +968,18 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
         (sum, line) => sum + line.finalSellingPrice * line.quantity,
       );
 
-      const _blockedLineKeys = {
+      // Aliases never accepted on either host.
+      const alwaysBlockedLineKeys = {
         'Tax__c',
         'taxSlab',
         'taxPercent',
         'tax',
         'Tax',
+      };
+      // Production create/quote rejects these on line items. Staging keeps them.
+      const productionOnlyBlockedLineKeys = {
+        'Pricebook2Id',
+        'TaxPercent',
       };
 
       final quotePayload = {
@@ -998,18 +1000,14 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
           'portOfLoading': polId,
           'portOfDischarge': podId,
           'weightPerContainer': netWeight,
-          if (goodsValue != null) 'goodsValue': goodsValue,
+          'goodsValue': goodsValue,
           'additionalInfo': additionalInfoController.text,
           'grossWeight': grossWeight,
           'validFrom': formattedDate,
         },
         'quoteLineItems':
             lineItems
-                .map(
-                  (li) => li.toCreateQuoteJson(
-                    quotePricebook2Id: pricebook2Id,
-                  ),
-                )
+                .map((li) => li.toCreateQuoteJson())
                 .toList(),
       };
 
@@ -1018,7 +1016,11 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
         for (final raw in lines)
           if (raw is Map<String, dynamic>)
             Map<String, dynamic>.from(raw)
-              ..removeWhere((k, _) => _blockedLineKeys.contains(k)),
+              ..removeWhere((k, _) {
+                if (alwaysBlockedLineKeys.contains(k)) return true;
+                return AppConfig.isProduction &&
+                    productionOnlyBlockedLineKeys.contains(k);
+              }),
       ];
 
       _logQuotePricebookAlignment(lineItems, pricebook2Id);
@@ -1028,7 +1030,10 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
         final firstLine = lineItemsOut.first;
         if (firstLine is Map) {
           debugPrint(
-            '📋 Line 1 Pricebook2Id=${firstLine['Pricebook2Id']}',
+            '📋 ${AppConfig.environmentName} line 1 '
+            'Product=${firstLine['Product']} '
+            'Pricebook2Id=${firstLine['Pricebook2Id']} '
+            'TaxPercent=${firstLine['TaxPercent']}',
           );
         }
       }
@@ -1067,7 +1072,8 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
                   (_) => const MainScreen(
                     initialTab: 2,
                     initialBookTab: 1,
-                    initialBookQuoteFilter: 1,
+                    // 0 all, 1 presented, 2 draft, 3 accepted, 4 expired.
+                    initialBookQuoteFilter: 2,
                   ),
             ),
             (route) => false,

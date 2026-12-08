@@ -76,6 +76,12 @@ class SalesAccountChoice {
 
   /// Salesforce Account Id when [id] is a user id (admin all-users list).
   final String? salesforceAccountId;
+  final String? phone;
+  final String? billingCity;
+  final String? billingState;
+  final String? billingCountry;
+  final String? website;
+  final String? description;
 
   const SalesAccountChoice({
     required this.id,
@@ -84,6 +90,12 @@ class SalesAccountChoice {
     this.userType,
     this.fromApi = false,
     this.salesforceAccountId,
+    this.phone,
+    this.billingCity,
+    this.billingState,
+    this.billingCountry,
+    this.website,
+    this.description,
   });
 
   String get customerTierLabel {
@@ -96,22 +108,34 @@ class SalesAccountChoice {
   }
 
   /// Customer Salesforce account id for opportunities and quotes.
+  ///
+  /// Always the 18-character Account Id when the row has one. A 15-character
+  /// Salesforce id is expanded. A Mongo `_id` is not returned.
   String? get accountIdForApi {
     if (isSelf) return null;
-    if (salesforceAccountId != null) {
-      final tagged = salesforceAccountId!.trim();
-      return tagged.isEmpty ? null : tagged;
-    }
-    final text = id.trim();
-    return text.isEmpty ? null : text;
+    final tagged = salesforceAccountId?.trim() ?? '';
+    final raw = tagged.isNotEmpty ? tagged : id.trim();
+    if (raw.isEmpty) return null;
+    return SalesAccountDirectory.toSalesforceAccountId18(raw);
   }
 }
 
 class SalesAccountLoad {
   final List<SalesAccountChoice> choices;
   final String? errorMessage;
+  final int page;
+  final int totalPages;
+  final int totalRecords;
+  final bool hasNextPage;
 
-  const SalesAccountLoad({required this.choices, this.errorMessage});
+  const SalesAccountLoad({
+    required this.choices,
+    this.errorMessage,
+    this.page = 1,
+    this.totalPages = 1,
+    this.totalRecords = 0,
+    this.hasNextPage = false,
+  });
 }
 
 /// Opportunity accounts API (same path, two behaviors):
@@ -119,26 +143,65 @@ class SalesAccountLoad {
 /// - **POST** `{ "email" }` — Accounts linked to **Contact.Email** (admin: prospective
 ///   Internal email; Internal: own email only).
 class SalesAccountDirectory {
-  /// Admin Search Rates: Salesforce accounts, not app users.
-  static Future<SalesAccountLoad> loadAllAccounts() async {
+  static const accountSearchPageSize = 50;
+
+  /// Admin, superAdmin, and internal users can query the account cache.
+  static bool canSearchAccountCatalog() {
+    final type = AuthDataHelper.getUserType().toLowerCase().trim();
+    return type == 'admin' || type == 'superadmin' || type == 'internal';
+  }
+
+  /// Select Account: one page from `GET /users/accounts/search`.
+  ///
+  /// The server reads a MongoDB cache (usually under 100ms). The first call
+  /// after a cold cache can take 30–60 seconds while that cache is built.
+  static Future<SalesAccountLoad> loadAllAccounts({
+    int page = 1,
+    String? search,
+    int limit = accountSearchPageSize,
+    String? country,
+    String? city,
+  }) async {
     final token = AuthDataHelper.getToken().trim();
     if (token.isEmpty) {
       return const SalesAccountLoad(choices: [], errorMessage: 'Not signed in');
     }
-
-    try {
-      final response = await HttpClientHelper.getWithBearer(
-        ApiConstants.allSalesforceAccounts,
-        token,
+    if (!canSearchAccountCatalog()) {
+      return const SalesAccountLoad(
+        choices: [],
+        errorMessage: 'You cannot search accounts',
       );
-      final parsed = _parseAccountResponse(response, label: 'GET+AllAccounts');
-      if (parsed.choices.isEmpty) {
-        return SalesAccountLoad(
-          choices: const [],
-          errorMessage: parsed.errorMessage ?? 'No accounts found',
-        );
-      }
-      return parsed;
+    }
+
+    final safePage = page < 1 ? 1 : page;
+    final safeLimit = limit < 1 ? accountSearchPageSize : limit;
+    try {
+      final url = ApiConstants.accountSearch(
+        search: search,
+        page: safePage,
+        limit: safeLimit,
+        country: country,
+        city: city,
+      );
+      debugPrint('SalesAccountDirectory: GET $url');
+      final response = await HttpClientHelper.getWithBearer(url, token);
+      final parsed = _parseAccountResponse(
+        response,
+        label: 'GET+AccountSearch page=$safePage',
+        mergeInternalFallback: false,
+      );
+      if (parsed.errorMessage != null) return parsed;
+      final more =
+          parsed.choices.isNotEmpty &&
+          (parsed.hasNextPage ||
+              (parsed.totalPages > 0 && safePage < parsed.totalPages));
+      return SalesAccountLoad(
+        choices: parsed.choices,
+        page: parsed.page <= 0 ? safePage : parsed.page,
+        totalPages: parsed.totalPages <= 0 ? 1 : parsed.totalPages,
+        totalRecords: parsed.totalRecords,
+        hasNextPage: more,
+      );
     } catch (e) {
       debugPrint('SalesAccountDirectory loadAllAccounts: $e');
       return const SalesAccountLoad(
@@ -721,6 +784,7 @@ class SalesAccountDirectory {
   static SalesAccountLoad _parseAccountResponse(
     dynamic response, {
     required String label,
+    bool mergeInternalFallback = true,
   }) {
     final code = response.statusCode as int? ?? 0;
     final ok = code >= 200 && code < 300;
@@ -751,7 +815,9 @@ class SalesAccountDirectory {
     final rawRows = _rowsOf(body);
     var accounts = parseAccounts(body);
     accounts = _dedupeByAccountId(accounts);
-    if (accounts.isEmpty && _isInternalSalesUser()) {
+    if (accounts.isEmpty &&
+        mergeInternalFallback &&
+        _isInternalSalesUser()) {
       accounts = _mergeInternalFallbackAccounts(accounts, body);
     }
 
@@ -778,7 +844,41 @@ class SalesAccountDirectory {
         }
       }
     }
-    return SalesAccountLoad(choices: accounts);
+    final meta = _accountPageMeta(body);
+    return SalesAccountLoad(
+      choices: accounts,
+      page: meta.page,
+      totalPages: meta.totalPages,
+      totalRecords: meta.totalRecords,
+      hasNextPage: meta.hasNextPage,
+    );
+  }
+
+  static ({int page, int totalPages, int totalRecords, bool hasNextPage})
+  _accountPageMeta(dynamic body) {
+    if (body is! Map) {
+      return (page: 1, totalPages: 1, totalRecords: 0, hasNextPage: false);
+    }
+    final meta = body['meta'];
+    if (meta is! Map) {
+      return (page: 1, totalPages: 1, totalRecords: 0, hasNextPage: false);
+    }
+    int read(dynamic value) {
+      if (value is int) return value;
+      if (value is num) return value.round();
+      return int.tryParse(value?.toString() ?? '') ?? 0;
+    }
+
+    final page = read(meta['page']);
+    final totalPages = read(meta['totalPages']);
+    final totalRecords = read(meta['totalRecords']);
+    final hasNext = meta['hasNextPage'] == true;
+    return (
+      page: page <= 0 ? 1 : page,
+      totalPages: totalPages <= 0 ? 1 : totalPages,
+      totalRecords: totalRecords,
+      hasNextPage: hasNext,
+    );
   }
 
   static dynamic _unwrapStringifiedPayload(dynamic body) {
@@ -1072,8 +1172,12 @@ class SalesAccountDirectory {
     ]);
     id ??= _idFromNestedAccountRef(map);
     id ??= _idFromSalesforceAttributes(map);
+    final salesforceId = _salesforceAccountIdFromMap(map) ??
+        SalesAccountDirectory.toSalesforceAccountId18(id);
+    if (salesforceId != null) id = salesforceId;
 
     var name = _firstNonEmpty(map, const [
+      'Name',
       'accountName',
       'AccountName',
       'account_name',
@@ -1081,7 +1185,6 @@ class SalesAccountDirectory {
       'CompanyName',
       'company_name',
       'name',
-      'Name',
       'Label',
       'label',
     ]);
@@ -1142,6 +1245,31 @@ class SalesAccountDirectory {
         name: nameText,
         userType: _readUserType(map),
         fromApi: true,
+        salesforceAccountId: salesforceId,
+        phone: _firstNonEmpty(map, const ['Phone', 'phone']),
+        billingCity: _firstNonEmpty(map, const [
+          'BillingCity',
+          'billingCity',
+          'City',
+          'city',
+        ]),
+        billingState: _firstNonEmpty(map, const [
+          'BillingState',
+          'billingState',
+          'State',
+          'state',
+        ]),
+        billingCountry: _firstNonEmpty(map, const [
+          'BillingCountry',
+          'billingCountry',
+          'Country',
+          'country',
+        ]),
+        website: _firstNonEmpty(map, const ['Website', 'website']),
+        description: _firstNonEmpty(map, const [
+          'Description',
+          'description',
+        ]),
       ),
     ];
   }
@@ -1149,7 +1277,7 @@ class SalesAccountDirectory {
   static String? _readUserType(dynamic value) {
     if (value is! Map) return null;
     final map = Map<String, dynamic>.from(value);
-    return _firstNonEmpty(map, const [
+    final text = _firstNonEmpty(map, const [
       'userType',
       'UserType',
       'user_type',
@@ -1163,6 +1291,11 @@ class SalesAccountDirectory {
       'type',
       'Type',
     ]);
+    final lower = text?.toLowerCase() ?? '';
+    if (lower == 'account' || lower == 'contact' || lower == 'user') {
+      return null;
+    }
+    return text;
   }
 
   static String? _userDisplayName(Map<String, dynamic> map) {
@@ -1173,6 +1306,81 @@ class SalesAccountDirectory {
     final full = [first, last].where((p) => p.isNotEmpty).join(' ');
     if (full.isNotEmpty) return full;
     return map['email']?.toString().trim();
+  }
+
+  /// 15- or 18-character Salesforce Account Id (001…) as exactly 18 characters.
+  /// Returns null for a Mongo `_id` or any other value.
+  static String? toSalesforceAccountId18(String? raw) {
+    final id = raw?.trim() ?? '';
+    if (!RegExp(r'^001[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$').hasMatch(id)) {
+      return null;
+    }
+    if (id.length == 18) return id;
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';
+    final suffix = StringBuffer();
+    for (var block = 0; block < 3; block++) {
+      var flags = 0;
+      for (var i = 0; i < 5; i++) {
+        final code = id.codeUnitAt(block * 5 + i);
+        if (code >= 0x41 && code <= 0x5A) flags |= 1 << i;
+      }
+      suffix.write(alphabet[flags]);
+    }
+    return '$id$suffix';
+  }
+
+  static String? _salesforceAccountIdFromMap(Map<String, dynamic> map) {
+    const preferred = [
+      'Id',
+      'ID',
+      'id',
+      'AccountId',
+      'accountId',
+      'account_id',
+      'salesforceAccountId',
+      'sfAccountId',
+      'sfId',
+      'sfid',
+      'sf_account_id',
+      'SF_Account_Id__c',
+    ];
+    String? read(dynamic value, int depth) {
+      if (value == null || depth > 4) return null;
+      if (value is Map) {
+        for (final nested in value.values) {
+          final found = read(nested, depth + 1);
+          if (found != null) return found;
+        }
+        return null;
+      }
+      if (value is List) {
+        for (final nested in value) {
+          final found = read(nested, depth + 1);
+          if (found != null) return found;
+        }
+        return null;
+      }
+      final text = value.toString().trim();
+      final direct = toSalesforceAccountId18(text);
+      if (direct != null) return direct;
+      final slash = text.lastIndexOf('/');
+      if (slash >= 0 && slash < text.length - 1) {
+        return toSalesforceAccountId18(text.substring(slash + 1));
+      }
+      return null;
+    }
+
+    final wanted = preferred.map((key) => key.toLowerCase()).toSet();
+    for (final entry in map.entries) {
+      if (!wanted.contains(entry.key.toString().toLowerCase())) continue;
+      final found = read(entry.value, 0);
+      if (found != null) return found;
+    }
+    for (final value in map.values) {
+      final found = read(value, 0);
+      if (found != null) return found;
+    }
+    return null;
   }
 
   static String? _firstNonEmpty(Map<String, dynamic> map, List<String> keys) {

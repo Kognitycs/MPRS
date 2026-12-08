@@ -68,6 +68,7 @@ class SavedQuotationsModel {
   static String normalizeQuoteListStatus(String? raw) {
     final status = raw?.trim().toLowerCase() ?? '';
     if (status.isEmpty) return '';
+    if (status.contains('expir')) return 'expired';
     if (status == 'approved' || status.contains('accept')) return 'accepted';
     if (status.contains('present') || status.contains('pending')) {
       return 'presented';
@@ -76,7 +77,7 @@ class SavedQuotationsModel {
     if (status.contains('denied') || status.contains('reject')) {
       return 'denied';
     }
-    const known = {'draft', 'accepted', 'presented', 'denied'};
+    const known = {'draft', 'accepted', 'presented', 'denied', 'expired'};
     if (known.contains(status)) return status;
     return status;
   }
@@ -86,10 +87,13 @@ class SavedQuotationsModel {
     return status == 'draft' || status == 'accepted' || status == 'presented';
   }
 
-  /// Book → Quotations tabs (draft, pending, accepted; not booked).
+  /// Book → Quotations tabs (draft, presented, accepted, expired; not booked).
   static bool isQuotationsTabStatus(String? raw) {
     final status = normalizeQuoteListStatus(raw);
-    return status == 'draft' || status == 'accepted' || status == 'presented';
+    return status == 'draft' ||
+        status == 'accepted' ||
+        status == 'presented' ||
+        status == 'expired';
   }
 
   static bool isDraftStatus(String? raw) =>
@@ -100,6 +104,9 @@ class SavedQuotationsModel {
 
   static bool isAcceptedStatus(String? raw) =>
       normalizeQuoteListStatus(raw) == 'accepted';
+
+  static bool isExpiredStatus(String? raw) =>
+      normalizeQuoteListStatus(raw) == 'expired';
 
   /// True for QT-TEST* quote names and obvious test MSL labels.
   static bool isTestQuoteLabel(String? quoteName, {String? opportunityName}) {
