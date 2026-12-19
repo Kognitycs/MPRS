@@ -57,6 +57,9 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
     return type == 'internal' || AuthDataHelper.isAdminUser();
   }
 
+  /// Admins search every account. Internal users only see their own accounts.
+  bool get _seesAllAccounts => AuthDataHelper.isAdminUser();
+
   int? get _accountStep => _picksAccount ? 0 : null;
   int get _routeStep => _picksAccount ? 1 : 0;
   int get _ratesStep => _picksAccount ? 2 : 1;
@@ -102,26 +105,30 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
 
   Future<void> _loadSalesAccounts({bool resetSelection = true}) async {
     final gen = ++_accountLoadGen;
-    final search = _accountServerQuery.trim();
+    final search = _seesAllAccounts ? _accountServerQuery.trim() : '';
     setState(() {
       _salesAccountsLoading = true;
       _accountHasNext = false;
       _accountNextPage = 2;
       _accountTotalRecords = 0;
     });
-    final result = await SalesAccountDirectory.loadAllAccounts(
-      page: 1,
-      search: search,
-      limit: SalesAccountDirectory.accountSearchPageSize,
-    );
+    final result =
+        _seesAllAccounts
+            ? await SalesAccountDirectory.loadAllAccounts(
+              page: 1,
+              search: search,
+              limit: SalesAccountDirectory.accountSearchPageSize,
+            )
+            : await SalesAccountDirectory.loadForCurrentUser();
     if (!mounted || gen != _accountLoadGen) return;
     setState(() {
       _salesAccounts = result.choices;
       _salesAccountsLoading = false;
       if (resetSelection) _selectedSalesAccountId = null;
-      _accountHasNext = result.hasNextPage;
+      _accountHasNext = _seesAllAccounts && result.hasNextPage;
       _accountNextPage = result.page + 1;
-      _accountTotalRecords = result.totalRecords;
+      _accountTotalRecords =
+          _seesAllAccounts ? result.totalRecords : result.choices.length;
       _salesAccountsError =
           result.choices.isEmpty ? result.errorMessage : null;
     });
@@ -134,6 +141,7 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
   }
 
   void _scheduleAccountSearch() {
+    if (!_seesAllAccounts) return;
     _accountSearchDebounce?.cancel();
     _accountSearchDebounce = Timer(const Duration(milliseconds: 350), () {
       if (!mounted) return;
@@ -165,6 +173,7 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
   }
 
   Future<void> _loadMoreSalesAccounts() async {
+    if (!_seesAllAccounts) return;
     if (!_accountHasNext || _accountsLoadingMore || _salesAccountsLoading) {
       return;
     }
@@ -244,7 +253,9 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
       final taxKey =
           _selectedTaxPercent[line.pricebookEntryId] ??
           defaultTaxPercentForProduct(line.productName).round().toString();
-      line.taxPercent = double.tryParse(taxKey) ?? 5;
+      line.taxPercent =
+          double.tryParse(taxKey) ??
+          defaultTaxPercentForProduct(line.productName);
     }
   }
 
@@ -864,6 +875,8 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
           errorText: _destinationError,
         ),
         const SizedBox(height: 16),
+        _buildServiceTypeCard(),
+        const SizedBox(height: 12),
         _buildReadOnlyCard(
           icon: Icons.directions_boat_outlined,
           caption: 'Mode of Shipment',
@@ -965,6 +978,13 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
   ) {
     final map = <String, List<PricebookEntryModel>>{};
     for (final entry in entries) {
+      if (!entry.hasDisplayableMloCode) continue;
+      if (entry.isValidityExpiredOn(
+        DateTime.tryParse(controller.validFromDate.value ?? '') ??
+            DateTime.now(),
+      )) {
+        continue;
+      }
       map.putIfAbsent(entry.mloCode, () => []).add(entry);
     }
     return map;
@@ -988,7 +1008,7 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
     final routing = PricebookEntryCardDetails.routingLabel(first);
     final isDirect = routing.toLowerCase() == 'direct';
     final transit = PricebookEntryCardDetails.transitLabel(first);
-    final mlo = mloCode.trim().isEmpty ? 'N/A' : mloCode.trim();
+    final mlo = mloCode.trim();
 
     return Material(
       color: Colors.white,
@@ -1091,8 +1111,10 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
                     Row(
                       children: [
                         Expanded(child: _metaTile('Transit Time', transit)),
-                        const SizedBox(width: 8),
-                        Expanded(child: _metaTile('MLO', mlo)),
+                        if (mlo.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Expanded(child: _metaTile('MLO', mlo)),
+                        ],
                         const SizedBox(width: 8),
                         Expanded(
                           child: _metaTile(
@@ -1470,7 +1492,12 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
             ),
             const SizedBox(height: 6),
             DropdownButtonFormField<String>(
-              value: _taxPercentOptions.contains(taxValue) ? taxValue : '5',
+              value:
+                  _taxPercentOptions.contains(taxValue)
+                      ? taxValue
+                      : defaultTaxPercentForProduct(
+                        line.productName,
+                      ).round().toString(),
               decoration: _editPriceFieldDecoration(hint: 'Select tax'),
               items:
                   _taxPercentOptions
@@ -1523,6 +1550,12 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
           ),
           _reviewLine('Mode of Shipment', controller.selectedMode.value),
           _reviewLine(
+            'Service Type',
+            controller.serviceType.value?.trim().isNotEmpty == true
+                ? controller.serviceType.value!.trim()
+                : 'Export',
+          ),
+          _reviewLine(
             'Valid From',
             _formatDisplayDate(controller.validFromDate.value),
           ),
@@ -1558,10 +1591,8 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
         ]),
         const SizedBox(height: 12),
         _reviewCard('Selected rate', [
-          _reviewLine(
-            'MLO',
-            selected?.mloCode.isNotEmpty == true ? selected!.mloCode : 'N/A',
-          ),
+          if (selected?.hasDisplayableMloCode == true)
+            _reviewLine('MLO', selected!.mloCode.trim()),
           _reviewLine(
             'Routing',
             selected == null
@@ -2120,6 +2151,80 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
       return name;
     }
     return '$name ($code)';
+  }
+
+  Widget _buildServiceTypeCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: _cardBorder),
+      ),
+      child: Row(
+        children: [
+          _iconBadge(Icons.swap_vert_circle_outlined),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    'Service Type',
+                    style: TextStyle(fontSize: 12, color: _muted),
+                  ),
+                ),
+                Obx(
+                  () => DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: controller.serviceType.value,
+                      hint: const Text(
+                        'Export',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: _titleColor,
+                        ),
+                      ),
+                      isExpanded: true,
+                      isDense: true,
+                      icon: const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        color: _muted,
+                      ),
+                      padding: const EdgeInsets.only(top: 2, bottom: 8),
+                      borderRadius: BorderRadius.circular(14),
+                      dropdownColor: Colors.white,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: _titleColor,
+                      ),
+                      items:
+                          SearchRouteController.serviceTypeOptions
+                              .map(
+                                (type) => DropdownMenuItem<String>(
+                                  value: type,
+                                  child: Text(type),
+                                ),
+                              )
+                              .toList(),
+                      onChanged: (value) {
+                        if (value == null) return;
+                        controller.serviceType.value = value;
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildReadOnlyCard({

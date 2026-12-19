@@ -1,4 +1,4 @@
-// // import 'dart:convert';
+﻿// // import 'dart:convert';
 // // import 'package:flutter/material.dart';
 // // import 'package:get/get.dart';
 // // import 'package:mprs_android/core/auth_data_helper.dart';
@@ -527,6 +527,23 @@ class SearchRouteController extends GetxController {
     return '$y-$m-$d';
   }
 
+  /// `CloseDate`: the same day one calendar month after [validFrom].
+  /// 2026-12-16 becomes 2027-01-16. A day that does not exist in the next
+  /// month lands on that month's last day.
+  static String? closeDateOneMonthAfter(String? validFrom) {
+    final raw = validFrom?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return null;
+    final year = parsed.month == 12 ? parsed.year + 1 : parsed.year;
+    final month = parsed.month == 12 ? 1 : parsed.month + 1;
+    final lastDay = DateTime(year, month + 1, 0).day;
+    final day = parsed.day > lastDay ? lastDay : parsed.day;
+    return '$year-'
+        '${month.toString().padLeft(2, '0')}-'
+        '${day.toString().padLeft(2, '0')}';
+  }
+
   void syncValidTillFromCreation() {
     searchCreatedOn ??= _isoToday();
     lastValidTill = validTillFromValidFrom(searchCreatedOn);
@@ -710,6 +727,7 @@ class SearchRouteController extends GetxController {
     isStandard.value = true;
     isHaz.value = false;
     isReefer.value = false;
+    serviceType.value = null;
     validFromDate.value = null;
     searchCreatedOn = _isoToday();
     lastValidTill = validTillFromValidFrom(searchCreatedOn);
@@ -853,6 +871,11 @@ class SearchRouteController extends GetxController {
     return "Standard(Dry Container)";
   }
 
+  static const serviceTypeOptions = ['Import', 'Export', 'Cross Trade'];
+
+  /// `Service_Type__c`. Empty sends Export.
+  final RxnString serviceType = RxnString();
+
   Future<ApiResponse> _postCreateOpportunity(String path, String body) async {
     final url = '${ApiConstants.baseUrl}$path';
     final response = await HttpClientHelper.postWithBearer(
@@ -938,6 +961,16 @@ class SearchRouteController extends GetxController {
             ? choice!.name.trim()
             : companyName;
 
+    final commodityText =
+        commodityDisplay.value.trim().isNotEmpty
+            ? commodityDisplay.value
+            : commodityCtrl.text;
+    final quantityText = quantityCtrl.text.trim();
+    final weightText = weightCtrl.text.trim();
+    final packages =
+        packagesCtrl.text.trim().isEmpty ? "1" : packagesCtrl.text.trim();
+    final selectedService = serviceType.value?.trim();
+
     final body = {
       "Name": opportunityName,
 
@@ -948,22 +981,27 @@ class SearchRouteController extends GetxController {
 
       "containerType": containerType,
 
-      "containerQuantity": quantityCtrl.text.trim(),
+      "containerQuantity": quantityText,
 
-      "weightPerContainer": weightCtrl.text.trim(),
+      "weightPerContainer": weightText,
 
-      "commodity":
-          commodityDisplay.value.trim().isNotEmpty
-              ? commodityDisplay.value
-              : commodityCtrl.text,
+      "commodity": commodityText,
 
       "opp_from_rms_app": activeRmsUser,
 
       "mode_of_shipment": modeOfShipmentForApi(selectedMode.value),
 
-      "number_of_packages": packagesCtrl.text.isEmpty ? "1" : packagesCtrl.text,
+      "number_of_packages": packages,
 
       "AccountId": userid,
+
+      "Service_Type__c":
+          selectedService == null || selectedService.isEmpty
+              ? "Export"
+              : selectedService,
+      "Ocean_FCL__c": true,
+      "StageName": "New",
+      "CloseDate": closeDateOneMonthAfter(validFromDate.value),
     };
 
     final encoded = jsonEncode(body);
@@ -1150,7 +1188,13 @@ class SearchRouteController extends GetxController {
             [];
 
         final List<PricebookEntryModel> parsed =
-            entries.map((e) => PricebookEntryModel.fromJson(e)).toList();
+            PricebookEntryModel.visibleForSearch(
+              entries.map((e) => PricebookEntryModel.fromJson(e)),
+              validFrom: validFromDate.value,
+            );
+        debugPrint(
+          '📦 Pricebook rows kept after MLO and validity check: ${parsed.length}',
+        );
 
         // Deduplicate mlo+size; for multiple OCEAN FREIGHT rows, prefer the MLO's
         // dominant Pricebook2Id so the rate card matches ancillary charges.

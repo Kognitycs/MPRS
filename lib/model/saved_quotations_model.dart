@@ -502,20 +502,18 @@ class SavedQuotationsModel {
         destination.isNotEmpty;
   }
 
-  /// Valid quote id + real port names (excludes N/A placeholder rows).
+  /// Valid quote id. Port names are shown as N/A when the row has none.
   bool get shouldShowInRecentList {
     final quoteId = id?.trim();
-    if (quoteId == null || quoteId.isEmpty) return false;
-    return hasResolvedPorts;
+    return quoteId != null && quoteId.isNotEmpty;
   }
 
-  /// Book / Shipments quotation lists — real route data required.
+  /// Book / Shipments quotation lists. A missing port does not hide the quote.
   bool get shouldShowInQuotationsList {
     if (isTestQuoteData) return false;
     if (isEmptyOpportunityShellQuote) return false;
     final quoteId = id?.trim();
-    if (quoteId == null || quoteId.isEmpty) return false;
-    return hasResolvedPorts;
+    return quoteId != null && quoteId.isNotEmpty;
   }
 
   /// Real user quote suitable for Shipments → In Progress (excludes test/mock rows).

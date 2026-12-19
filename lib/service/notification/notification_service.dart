@@ -24,6 +24,7 @@ import 'package:mprs_android/model/common/user_data.dart';
 
 import '../../model/notification_item.dart';
 import 'package:mprs_android/core/utils/shared_preferences.dart';
+import 'notification_alert_ledger.dart';
 import 'notification_inbox_store.dart';
 
 class NotificationServices {
@@ -173,6 +174,7 @@ class NotificationServices {
     required String title,
     required String body,
     String? payload,
+    String? dedupeKey,
   }) async {
     final service = NotificationServices();
     await service.initializeLocalNotifications();
@@ -180,6 +182,7 @@ class NotificationServices {
       title: title.isNotEmpty ? title : 'New Notification',
       body: body,
       payload: payload,
+      dedupeKey: dedupeKey,
     );
   }
 
@@ -235,6 +238,7 @@ class NotificationServices {
     required String title,
     required String body,
     String? payload,
+    String? dedupeKey,
   }) async {
     final androidDetails = _buildAndroidNotificationDetails();
 
@@ -249,8 +253,13 @@ class NotificationServices {
       iOS: iosDetails,
     );
 
+    final trayId =
+        (dedupeKey != null && dedupeKey.trim().isNotEmpty)
+            ? NotificationAlertLedger.stableTrayId(dedupeKey.trim())
+            : DateTime.now().millisecondsSinceEpoch.remainder(100000000);
+
     await _localNotifications.show(
-      DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      trayId,
       title,
       body,
       notificationDetails,
@@ -346,15 +355,13 @@ class NotificationServices {
           notificationData['messageBody']?.toString() ??
           notificationData['body']?.toString() ??
           '';
-      if (fgTitle.isNotEmpty || fgBody.isNotEmpty) {
-        await showLocalNotification(
-          title: fgTitle.isNotEmpty ? fgTitle : 'New Notification',
-          body: fgBody,
-          payload: jsonEncode(notificationData),
-        );
-      }
-
       await _saveNotification(message);
+      await _bannerForegroundIfNew(
+        message: message,
+        title: fgTitle,
+        body: fgBody,
+        payload: jsonEncode(notificationData),
+      );
     });
   }
 
@@ -641,6 +648,56 @@ class NotificationServices {
     debugPrint('✅ Inbox saved: ${item.messageHeader} → ${item.targetUsers}');
   }
 
+  static String alertKeyFor(RemoteMessage message) {
+    final dataId = message.data['notificationId']?.toString().trim() ?? '';
+    if (dataId.isNotEmpty) return dataId;
+    final mongoId = message.data['_id']?.toString().trim() ?? '';
+    if (mongoId.isNotEmpty) return mongoId;
+    final messageId = message.messageId?.trim() ?? '';
+    if (messageId.isNotEmpty) return messageId;
+    return '';
+  }
+
+  Future<void> _bannerForegroundIfNew({
+    required RemoteMessage message,
+    required String title,
+    required String body,
+    required String payload,
+  }) async {
+    if (title.trim().isEmpty && body.trim().isEmpty) return;
+    await NotificationAlertLedger.ensureBaseline();
+    final key = alertKeyFor(message);
+    final eventTime = message.sentTime ?? DateTime.now();
+    final waitingForCatchUp =
+        !NotificationAlertLedger.catchUpDone && message.sentTime == null;
+    if (waitingForCatchUp ||
+        (key.isNotEmpty &&
+            !NotificationAlertLedger.shouldBanner(
+              key: key,
+              eventTime: eventTime,
+            ))) {
+      debugPrint('🔔 Skip repeat banner for $key');
+      if (key.isNotEmpty &&
+          (waitingForCatchUp ||
+              eventTime.isBefore(
+                (NotificationAlertLedger.baselineOrNull() ?? DateTime.now())
+                    .subtract(const Duration(minutes: 2)),
+              ))) {
+        await NotificationAlertLedger.markAlerted([key]);
+      }
+      return;
+    }
+    if (key.isNotEmpty) {
+      await NotificationAlertLedger.markAlerted([key]);
+    }
+    await showLocalNotification(
+      title: title.isNotEmpty ? title : 'New Notification',
+      body: body,
+      payload: payload,
+      dedupeKey: key.isNotEmpty ? key : null,
+    );
+  }
+
   static NotificationItem? inboxItemFromFcm(RemoteMessage message) {
     final data = message.data;
     final notification = message.notification;
@@ -669,6 +726,7 @@ class NotificationServices {
                 ? data['_id'].toString()
                 : message.messageId ??
                     DateTime.now().millisecondsSinceEpoch.toString());
+    final arrivedAt = message.sentTime ?? DateTime.now();
 
     // FCM items are always "received" — device received them directly.
     // Using any other status (approved/active) can cause client-side filtering
@@ -684,16 +742,16 @@ class NotificationServices {
       messageHeader: header,
       messageBody: body,
       link: data['link']?.toString() ?? '',
-      scheduledDate: DateTime.now(),
-      scheduledTime: DateTime.now(),
+      scheduledDate: arrivedAt,
+      scheduledTime: arrivedAt,
       targetUsers: targetUsers,
       isActive: true,
       isApproved: true,
       status: status,
       createdBy: data['createdBy']?.toString(),
       lastUpdatedBy: '',
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
+      createdAt: arrivedAt,
+      updatedAt: arrivedAt,
       ownerAccountId: accountId.isNotEmpty ? accountId : null,
     );
   }
@@ -730,22 +788,50 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   // ── Save to SQLite ────────────────────────────────────────────────────────
   await NotificationServices._persistInboxFromFcm(message);
 
-  // ── Show a banner when the app is in background / terminated ─────────────
-  // Android only shows system banners for data-only FCM messages if the app
-  // explicitly calls the local notifications plugin in the background isolate.
+  // Android already shows a system banner when the FCM payload includes
+  // `notification`. A second local banner would repeat the sound.
+  // Data-only messages still need a local banner.
+  if (message.notification != null) {
+    final key = NotificationServices.alertKeyFor(message);
+    if (key.isNotEmpty) {
+      await NotificationAlertLedger.ensureBaseline();
+      await NotificationAlertLedger.markAlerted([key]);
+    }
+    return;
+  }
+
   try {
     final bgTitle =
-        message.notification?.title ??
         message.data['messageHeader']?.toString() ??
         message.data['title']?.toString() ??
         '';
     final bgBody =
-        message.notification?.body ??
         message.data['messageBody']?.toString() ??
         message.data['body']?.toString() ??
         '';
 
     if (bgTitle.isNotEmpty || bgBody.isNotEmpty) {
+      await NotificationAlertLedger.ensureBaseline();
+      final key = NotificationServices.alertKeyFor(message);
+      final eventTime = message.sentTime ?? DateTime.now();
+      final waitingForCatchUp =
+          !NotificationAlertLedger.catchUpDone && message.sentTime == null;
+      if (waitingForCatchUp ||
+          (key.isNotEmpty &&
+              !NotificationAlertLedger.shouldBanner(
+                key: key,
+                eventTime: eventTime,
+              ))) {
+        debugPrint('🔔 Skip repeat background banner for $key');
+        if (key.isNotEmpty) {
+          await NotificationAlertLedger.markAlerted([key]);
+        }
+        return;
+      }
+      if (key.isNotEmpty) {
+        await NotificationAlertLedger.markAlerted([key]);
+      }
+
       const AndroidInitializationSettings androidInit =
           AndroidInitializationSettings('@drawable/ic_notification');
       const InitializationSettings initSettings = InitializationSettings(
@@ -784,7 +870,9 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       );
 
       await plugin.show(
-        DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        key.isNotEmpty
+            ? NotificationAlertLedger.stableTrayId(key)
+            : DateTime.now().millisecondsSinceEpoch.remainder(100000000),
         bgTitle.isNotEmpty ? bgTitle : 'New Notification',
         bgBody,
         NotificationDetails(android: androidDetails),

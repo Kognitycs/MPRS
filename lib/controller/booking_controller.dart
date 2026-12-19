@@ -44,6 +44,28 @@ class BookingController extends GetxController {
     return '';
   }
 
+  /// App booking rows only. Salesforce list queries already apply
+  /// Opportunity.Opp_From_RMS_App__c = true. This covers /user/bookings.
+  static bool bookingFromRmsApp(Map<String, dynamic> json) {
+    final opportunity = json['Opportunity'] ?? json['opportunity'];
+    final candidates = <dynamic>[
+      if (opportunity is Map) ...[
+        opportunity['Opp_From_RMS_App__c'],
+        opportunity['OPP_FROM_RMS_APP__c'],
+        opportunity['opp_from_rms_app'],
+      ],
+      json['Opp_From_RMS_App__c'],
+      json['OPP_FROM_RMS_APP__c'],
+      json['opp_from_rms_app'],
+    ];
+    for (final value in candidates) {
+      if (value == true) return true;
+      final text = value?.toString().trim().toLowerCase();
+      if (text == 'true' || text == '1' || text == 'yes') return true;
+    }
+    return false;
+  }
+
   static bool isBookedOrderRow(Records record) {
     final status = bookingListStatus(record);
     if (SavedQuotationsModel.isDraftStatus(status)) return false;
@@ -354,30 +376,46 @@ class BookingController extends GetxController {
 
     debugPrint('BOOKING RESPONSE : $response');
 
-    if (response != null && response['status'] == 200) {
-      filteredBookings.clear();
-      allBookings.clear();
+    filteredBookings.clear();
+    allBookings.clear();
+    final seenOrderIds = <String>{};
 
-      for (var item in response['bookings']) {
-        final booking = Records.fromJson(item);
-        if (!isBookedOrderRow(booking)) continue;
-        filteredBookings.add(booking);
-        allBookings.add(booking);
+    void addBooking(Records booking) {
+      if (!isBookedOrderRow(booking)) return;
+      final orderId = booking.id?.toString().trim() ?? '';
+      if (orderId.isNotEmpty && !seenOrderIds.add(orderId)) return;
+      filteredBookings.add(booking);
+      allBookings.add(booking);
+    }
+
+    if (response is Map && response['bookings'] is List) {
+      for (final item in response['bookings'] as List) {
+        if (item is! Map) continue;
+        final row = Map<String, dynamic>.from(item);
+        if (!bookingFromRmsApp(row)) continue;
+        addBooking(Records.fromJson(row));
       }
-      await _fillBookedCargoFromQuotes(allBookings);
-      await _appendReservedQuotes();
-      _retainBookedOrdersOnly();
+    }
 
+    final salesforceOrders = await ApiProvider().fetchPortfolioOrders({
+      accountId,
+    });
+    for (final booking in salesforceOrders) {
+      addBooking(booking);
+    }
+
+    await _fillBookedCargoFromQuotes(allBookings);
+    await _appendReservedQuotes();
+    _retainBookedOrdersOnly();
+
+    if (allBookings.isNotEmpty) {
       await ShipmentStatusNotificationService.processBookingRecords(
         allBookings,
       );
-      confirmedLoadFailed = false;
-      _mergeTodayWithLoaded();
-      update();
-    } else {
-      await _appendReservedQuotes();
-      confirmedLoadFailed = allBookings.isEmpty;
     }
+    confirmedLoadFailed = false;
+    _mergeTodayWithLoaded();
+    update();
   }
 
   /// Loads orders created today. External and internal users are limited to

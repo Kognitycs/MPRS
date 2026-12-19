@@ -367,10 +367,11 @@ class ApiProvider {
     );
 
     try {
-      if (isInternal) {
+      if (isInternal || isAdmin) {
         final quotes = await fetchRmsAppQuotationsForRole();
         debugPrint(
-          '✅ Internal quotations: ${quotes.length} quotes (portfolio)',
+          '✅ ${isAdmin ? "Admin" : "Internal"} quotations: ${quotes.length} '
+          'quotes (Opp_From_RMS_App__c)',
         );
         return DataResponse(success: true, message: '', body: quotes);
       }
@@ -381,21 +382,14 @@ class ApiProvider {
       var quotes = _parseSavedQuotesList(response);
       final appQuoteCount = quotes.length;
 
-      if (isAdmin) {
-        quotes = _allQuotesForAdminList(quotes);
-        debugPrint(
-          '✅ Admin quotations: ${quotes.length} quotes '
-          '(from user/quote, no account_id)',
-        );
-      } else {
-        final sfQuotes = await _fetchAccountQuotesFromSf(accountId);
-        quotes = _mergeAppAndSfQuotes(quotes, sfQuotes);
-        debugPrint(
-          '✅ Recent quotations: ${quotes.length} merged '
-          '(user/quote=$appQuoteCount, sf=${sfQuotes.length})',
-        );
-        quotes = SavedQuotationsModel.forRecentList(quotes);
-      }
+      final sfQuotes = await _fetchAccountQuotesFromSf(accountId);
+      quotes = _mergeAppAndSfQuotes(quotes, sfQuotes);
+      debugPrint(
+        '✅ Recent quotations: ${quotes.length} merged '
+        '(user/quote=$appQuoteCount, sf=${sfQuotes.length}, '
+        'Opp_From_RMS_App__c)',
+      );
+      quotes = SavedQuotationsModel.forRecentList(quotes);
 
       final status = response is Map ? response['status'] : null;
       final ok =
@@ -483,8 +477,8 @@ class ApiProvider {
     return result;
   }
 
-  /// Admin: RMS-app quotes. Internal: every quote on the OwnerId portfolio,
-  /// not only opportunities created in the app.
+  /// Quotes whose opportunity was created in the app, for every role.
+  /// Internal is limited to that user's accounts. Admin sees every account.
   Future<List<SavedQuotationsModel>> fetchRmsAppQuotationsForRole({
     Set<String>? portfolioIds,
   }) async {
@@ -517,7 +511,9 @@ class ApiProvider {
         for (final quote in _parseSavedQuotesList(response)) {
           final id = quote.id?.trim() ?? '';
           if (id.isEmpty || quote.isTestQuoteData) continue;
-          byId[id] = SavedQuotationsModel.merge([byId[id], quote]) ?? quote;
+          if (quote.opportunityFromRms == false) continue;
+          final rms = quote.asAppOpportunityQuote();
+          byId[id] = SavedQuotationsModel.merge([byId[id], rms]) ?? rms;
         }
       } catch (e) {
         debugPrint('⚠️ Internal portfolio quotes failed: $e');
@@ -540,7 +536,7 @@ class ApiProvider {
     return quotes;
   }
 
-  /// Orders for the internal user's accounts, including ones not created in the app.
+  /// Orders whose opportunity was created in the app, on these accounts.
   Future<List<booking.Records>> fetchPortfolioOrders(
     Set<String> accountIds,
   ) async {
@@ -634,6 +630,7 @@ class ApiProvider {
     }
     final quotes =
         merged
+            .where((q) => q.isOpportunityFromRms)
             .where((q) => !q.isTestQuoteData)
             .where((q) => !q.isEmptyOpportunityShellQuote)
             .where((q) => q.shouldShowInQuotationsList)
@@ -704,6 +701,7 @@ class ApiProvider {
       final reserved =
           id.isNotEmpty &&
           (reservedIds.contains(id) || _isReserveYourSpaceStatus(quote.status));
+      if (!reserved && !quote.isOpportunityFromRms) continue;
       if (!reserved && quote.isEmptyOpportunityShellQuote) continue;
       if (!reserved && !quote.shouldShowInQuotationsList) continue;
       final status = SavedQuotationsModel.normalizeQuoteListStatus(
@@ -745,7 +743,8 @@ class ApiProvider {
       if (!SavedQuotationsModel.isDraftStatus(status)) continue;
       final id = record.id?.toString().trim() ?? '';
       if (id.isEmpty || bookedQuoteIds.contains(id)) continue;
-      final quote = _savedQuoteFromShipmentRecord(record);
+      final quote =
+          _savedQuoteFromShipmentRecord(record).asAppOpportunityQuote();
       if (quote.isTestQuoteData) continue;
       if (quote.isEmptyOpportunityShellQuote) continue;
       if (!quote.shouldShowInQuotationsList) continue;
@@ -772,14 +771,12 @@ class ApiProvider {
             header,
           ]) ??
           header;
-      quoteById[id] = visible;
-      shipmentById[id] = Records.fromJson(visible.toShipmentRecordJson());
+      quoteById[id] = visible.asAppOpportunityQuote();
+      shipmentById[id] = Records.fromJson(
+        quoteById[id]!.toShipmentRecordJson(),
+      );
     }
 
-    await _enrichInProgressQuotesContainerFields(
-      quoteById: quoteById,
-      shipmentById: shipmentById,
-    );
     await _applyOceanFreightTotals(quoteById);
 
     final records = booking.Records.sortNewestFirst(
@@ -830,6 +827,7 @@ class ApiProvider {
 
     for (final quote in appQuotes) {
       if (!_quoteBelongsToAccount(quote, accountId)) continue;
+      if (quote.opportunityFromRms != true) continue;
       final id = quote.id?.trim();
       if (id == null || id.isEmpty) continue;
       byId[id] = quote;
@@ -837,9 +835,11 @@ class ApiProvider {
 
     for (final sf in sfQuotes) {
       if (!_quoteBelongsToAccount(sf, accountId)) continue;
+      if (sf.opportunityFromRms == false) continue;
       final id = sf.id?.trim();
       if (id == null || id.isEmpty) continue;
-      byId[id] = SavedQuotationsModel.merge([byId[id], sf]) ?? sf;
+      final rms = sf.asAppOpportunityQuote();
+      byId[id] = SavedQuotationsModel.merge([byId[id], rms]) ?? rms;
     }
 
     debugPrint(
@@ -969,24 +969,11 @@ class ApiProvider {
       final resolvedAccountId = accountId?.trim() ?? _accountId();
       if (resolvedAccountId.isEmpty) return {};
 
-      final response = await _baseClient.handleRequest(
-        ApiRequest(
-          url: ApiConstants.userBookingsList(resolvedAccountId),
-          method: DioMethod.get,
-        ),
-      );
-      if (response is! Map || response['status'] != 200) return {};
-      final bookings = response['bookings'];
-      if (bookings is! List) return {};
-
-      final ids = <String>{};
-      for (final item in bookings) {
-        if (item is! Map) continue;
-        final map = Map<String, dynamic>.from(item);
-        final quoteId = map['QuoteId']?.toString().trim() ?? '';
-        if (quoteId.isNotEmpty) ids.add(quoteId);
-      }
-      return ids;
+      final orders = await fetchPortfolioOrders({resolvedAccountId});
+      return orders
+          .map((o) => o.quoteId?.toString().trim() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toSet();
     } catch (e) {
       debugPrint('⚠️ Booked quote ids fetch failed: $e');
       return {};
@@ -1458,7 +1445,10 @@ class ApiProvider {
       final response = await _baseClient.handleRequest(
         ApiRequest(url: url, method: DioMethod.get),
       );
-      return _parseSavedQuotesList(response);
+      return _parseSavedQuotesList(response)
+          .where((quote) => quote.opportunityFromRms != false)
+          .map((quote) => quote.asAppOpportunityQuote())
+          .toList();
     } catch (e) {
       debugPrint('⚠️ getData account quotes failed: $e');
       return [];
@@ -1473,33 +1463,21 @@ class ApiProvider {
     final byId = <String, SavedQuotationsModel>{};
 
     for (final quote in appQuotes) {
+      if (quote.opportunityFromRms != true) continue;
       final id = quote.id?.trim();
       if (id == null || id.isEmpty) continue;
       byId[id] = quote;
     }
 
     for (final sf in sfQuotes) {
+      if (sf.opportunityFromRms == false) continue;
       final id = sf.id?.trim();
       if (id == null || id.isEmpty) continue;
-
-      if (byId.containsKey(id)) {
-        byId[id] = SavedQuotationsModel.merge([byId[id], sf]) ?? sf;
-        continue;
-      }
-
-      // user/quote API may omit Accepted (and other) quotes still in Salesforce
-      if (_shouldIncludeSfOnlyQuote(sf)) {
-        byId[id] = sf;
-      }
+      final rms = sf.asAppOpportunityQuote();
+      byId[id] = SavedQuotationsModel.merge([byId[id], rms]) ?? rms;
     }
 
     return byId.values.toList();
-  }
-
-  /// SF rows missing from user/quote (e.g. Accepted after booking).
-  bool _shouldIncludeSfOnlyQuote(SavedQuotationsModel quote) {
-    final status = quote.status?.trim().toLowerCase() ?? '';
-    return status == 'accepted' || status == 'presented';
   }
 
   ///------------- LogOut Api -------------

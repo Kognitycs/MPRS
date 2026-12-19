@@ -390,7 +390,10 @@ class _UserDashboardState extends State<UserDashboard> {
               }
             }
 
-            parsed.add(PricebookEntryModel.fromJson(entryMap));
+            final entry = PricebookEntryModel.fromJson(entryMap);
+            if (!entry.hasDisplayableMloCode) continue;
+            if (entry.isValidityExpiredOn(DateTime.now())) continue;
+            parsed.add(entry);
           } catch (err) {
             debugPrint('Error parsing pricebook entry: $err');
           }
@@ -759,7 +762,7 @@ class _UserDashboardState extends State<UserDashboard> {
                         children: [
                           Expanded(
                             child: Text(
-                              'MLO Code: ${e.mloCode.isNotEmpty ? e.mloCode : '1000'}',
+                              'MLO Code: ${e.mloCode.trim()}',
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 16,
@@ -1309,7 +1312,7 @@ class _UserDashboardState extends State<UserDashboard> {
                                 ),
                                 const SizedBox(height: 6),
                                 Text(
-                                  'MLO Code: ${e.mloCode.isNotEmpty ? e.mloCode : '1000'}',
+                                  'MLO Code: ${e.mloCode.trim()}',
                                   style: const TextStyle(
                                     fontWeight: FontWeight.w600,
                                   ),

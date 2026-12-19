@@ -82,7 +82,12 @@ class _PricebookResultsScreenState extends State<PricebookResultsScreen> {
     allPorts = widget.allPorts;
     selectedOriginPort = widget.initialOriginPort;
     selectedDestinationPort = widget.initialDestinationPort;
-    displayed = _applyFilters(widget.entries);
+    displayed = _applyFilters(
+      PricebookEntryModel.visibleForSearch(
+        widget.entries,
+        validFrom: widget.validFrom,
+      ),
+    );
     _fetchAccountMargin();
   }
 
@@ -130,6 +135,7 @@ class _PricebookResultsScreenState extends State<PricebookResultsScreen> {
   LinkedHashMap<String, List<PricebookEntryModel>> get _groupedByMlo {
     final map = LinkedHashMap<String, List<PricebookEntryModel>>();
     for (final e in displayed) {
+      if (!e.hasDisplayableMloCode) continue;
       map.putIfAbsent(e.mloCode, () => []).add(e);
     }
     return map;
@@ -389,13 +395,16 @@ class _PricebookResultsScreenState extends State<PricebookResultsScreen> {
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    'MLO Code - ${mloCode.isNotEmpty ? mloCode : 'N/A'}',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14,
-                    ),
-                  ),
+                  child:
+                      mloCode.trim().isEmpty
+                          ? const SizedBox.shrink()
+                          : Text(
+                            'MLO Code - ${mloCode.trim()}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
                 ),
                 ElevatedButton(
                   onPressed: () => _onProceed(context, sorted),
@@ -495,7 +504,10 @@ class _PricebookResultsScreenState extends State<PricebookResultsScreen> {
     // ALL records (OCEAN FREIGHT + THC + DO FEE + etc.) for this MLO.
     // These are already in memory — no second API call needed for breakdown.
     final allForMlo =
-        widget.allRecords.where((e) => e.mloCode == mloCode).toList();
+        PricebookEntryModel.visibleForSearch(
+          widget.allRecords,
+          validFrom: widget.validFrom,
+        ).where((e) => e.mloCode == mloCode).toList();
 
     // Sizes come from OCEAN FREIGHT entries (already deduplicated)
     final uniqueSizes =

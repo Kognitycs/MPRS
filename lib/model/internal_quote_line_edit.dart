@@ -49,7 +49,7 @@ String _normalizeSize(String value) {
 }
 
 double defaultTaxPercentForProduct(String productName) {
-  return productName.toUpperCase().contains('OCEAN FREIGHT') ? 18 : 5;
+  return productName.toUpperCase().contains('OCEAN FREIGHT') ? 5 : 18;
 }
 
 /// Most frequent non-empty `Pricebook2Id` on rows for this MLO (search results).

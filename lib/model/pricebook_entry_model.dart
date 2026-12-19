@@ -31,6 +31,9 @@ class PricebookEntryModel {
 
   final String mloCode;
 
+  /// Salesforce MLO record id from `Pricebook2.MLO_Name__c` or `MLO_Name__r.Id`.
+  final String mloId;
+
   final int? estimatedTransitTime;
 
   final String? routing;
@@ -48,6 +51,9 @@ class PricebookEntryModel {
   final String? mprsCurrencyC;
 
   final String? pricebook2Id;
+
+  /// Rate validity end date from `Valid_Till__c` (`YYYY-MM-DD`). Empty means no end date.
+  final String? validTill;
 
   final Product2Model? product2;
 
@@ -80,6 +86,8 @@ class PricebookEntryModel {
 
     required this.mloCode,
 
+    this.mloId = '',
+
     this.estimatedTransitTime,
 
     this.routing,
@@ -96,8 +104,67 @@ class PricebookEntryModel {
 
     this.pricebook2Id,
 
+    this.validTill,
+
     this.product2,
   });
+
+  /// A rate card needs a real MLO code. Blank, `NA`, and `null` stay hidden.
+  bool get hasDisplayableMloCode {
+    final code = mloCode.trim();
+    if (code.isEmpty) return false;
+    final upper = code.toUpperCase();
+    return upper != 'NA' && upper != 'NULL' && upper != 'N/A';
+  }
+
+  /// True when `Valid_Till__c` is before [onDate]. A blank validity stays visible.
+  bool isValidityExpiredOn(DateTime onDate) {
+    final raw = validTill?.trim() ?? '';
+    if (raw.isEmpty) return false;
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return false;
+    final end = DateTime(parsed.year, parsed.month, parsed.day);
+    final day = DateTime(onDate.year, onDate.month, onDate.day);
+    return end.isBefore(day);
+  }
+
+  /// Drops rates whose Valid Till is before [validFrom], or before today.
+  static List<PricebookEntryModel> withoutExpiredValidity(
+    Iterable<PricebookEntryModel> rows, {
+    String? validFrom,
+  }) {
+    final parsedFrom = DateTime.tryParse(validFrom?.trim() ?? '');
+    final onDate = parsedFrom ?? DateTime.now();
+    return rows.where((e) => !e.isValidityExpiredOn(onDate)).toList();
+  }
+
+  /// Rates that can be shown: a real MLO code, and Valid Till not already past.
+  static List<PricebookEntryModel> visibleForSearch(
+    Iterable<PricebookEntryModel> rows, {
+    String? validFrom,
+  }) {
+    return withoutExpiredValidity(
+      rows.where((e) => e.hasDisplayableMloCode),
+      validFrom: validFrom,
+    );
+  }
+
+  /// Lookup id for `MLO_Name__c`. The pricebook may return it as an id string
+  /// or as the related `MLO_Name__r` record.
+  static String _readMloId(
+    Map<String, dynamic>? pricebook2,
+    Map<String, dynamic>? mlo,
+  ) {
+    final direct = pricebook2?['MLO_Name__c'];
+    if (direct is String && direct.trim().isNotEmpty) return direct.trim();
+    if (direct is Map) {
+      final nested = direct['Id']?.toString().trim() ?? '';
+      if (nested.isNotEmpty) return nested;
+    }
+    final related = mlo?['Id']?.toString().trim() ?? '';
+    if (related.isNotEmpty) return related;
+    return '';
+  }
 
   /// e.g. "18 Days" — null when API has no transit time.
   String? get transitTimeDisplay {
@@ -205,6 +272,8 @@ class PricebookEntryModel {
           mlo?['MLO_Code__c']?.toString() ??
           "",
 
+      mloId: _readMloId(pricebook2, mlo),
+
       estimatedTransitTime: _readTransitTime(json, product, pricebook2),
 
       routing: _readRouting(json, product, pricebook2),
@@ -227,6 +296,13 @@ class PricebookEntryModel {
         if (direct.isNotEmpty) return direct;
         return pricebook2?['Id']?.toString().trim();
       }(),
+
+      validTill: _nullableString(
+        json['Valid_Till__c'] ??
+            json['validTill'] ??
+            json['valid_till'] ??
+            pricebook2?['Valid_Till__c'],
+      ),
 
       product2:
           json['Product2'] != null

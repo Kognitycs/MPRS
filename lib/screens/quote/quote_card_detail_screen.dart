@@ -272,8 +272,7 @@ class _QuoteCardDetailScreenState extends State<QuoteCardDetailScreen> {
                   ),
                 ),
                 const SizedBox(height: 24),
-                if (!_isAdminUser)
-                  Column(
+                Column(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       SizedBox(
@@ -319,17 +318,6 @@ class _QuoteCardDetailScreenState extends State<QuoteCardDetailScreen> {
                         ),
                       ),
                     ],
-                  )
-                else
-                  TextButton(
-                    onPressed: () => Navigator.of(dialogContext).pop(),
-                    child: const Text(
-                      'Close',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
                   ),
               ],
             ),
@@ -451,8 +439,6 @@ class _QuoteCardDetailScreenState extends State<QuoteCardDetailScreen> {
     return '—';
   }
 
-  bool get _isAdminUser => AuthDataHelper.isAdminUser();
-
   bool get _isInternalSalesUser => AuthDataHelper.isInternalUser();
 
   String _reserveCustomerAccountId() {
@@ -462,9 +448,8 @@ class _QuoteCardDetailScreenState extends State<QuoteCardDetailScreen> {
     return BookingService.resolveAccountId();
   }
 
-  /// Admin cannot reserve. Accepted quotes cannot reserve again from quote detail.
+  /// Accepted and denied quotes cannot reserve again from quote detail.
   bool get _showReserveButton {
-    if (_isAdminUser) return false;
     final status = SavedQuotationsModel.normalizeQuoteListStatus(_statusLabel);
     if (status == 'denied') return false;
     if (SavedQuotationsModel.isAcceptedStatus(status)) return false;
@@ -1102,7 +1087,6 @@ class _QuoteCardDetailScreenState extends State<QuoteCardDetailScreen> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
         child: _SwipeReserveYourSpace(
           onConfirmed: () async {
-            if (_isAdminUser) return false;
             final quoteId = _quoteId;
             if (quoteId.isEmpty) {
               Get.snackbar(

@@ -136,7 +136,7 @@ class ApiConstants {
       '$baseUrl/user/inprogress/bookings?account_id=${Uri.encodeQueryComponent(accountId.trim())}';
 
   static String getOpenBookings(String accountId) {
-    return "$baseUrl/user/getData?sfQuery=SELECT+Id,OrderNumber,Port_of_Loading__c,Port_of_Destination__c,Vessel_Name__c,Voyage_Number__c,Tracking_Status__c,OrderReferenceNumber,Container_Number__c,Booked_Date__c,Picked_Up_Date__c,Gated_In_Date__c,On_Board_Date__c,Vessel_Sailed_Date__c,Discharged_Date__c,Transshipment_Loaded_Date__c,Transshipment_Discharge_Date__c,Cleared_Date__c,Returned_Date__c,Custom_Status__c,Arrival_Date__c,Departure_Date__c+FROM+Order+WHERE+Opportunity.AccountId='$accountId'+AND+Opportunity.StageName!='Closed+Lost'+AND+Custom_Status__c='Booking+Request+Received'";
+    return "$baseUrl/user/getData?sfQuery=SELECT+Id,OrderNumber,Port_of_Loading__c,Port_of_Destination__c,Vessel_Name__c,Voyage_Number__c,Tracking_Status__c,OrderReferenceNumber,Container_Number__c,Booked_Date__c,Picked_Up_Date__c,Gated_In_Date__c,On_Board_Date__c,Vessel_Sailed_Date__c,Discharged_Date__c,Transshipment_Loaded_Date__c,Transshipment_Discharge_Date__c,Cleared_Date__c,Returned_Date__c,Custom_Status__c,Arrival_Date__c,Departure_Date__c+FROM+Order+WHERE+Opportunity.AccountId='$accountId'+AND+Opportunity.Opp_From_RMS_App__c=true+AND+Opportunity.StageName!='Closed+Lost'+AND+Custom_Status__c='Booking+Request+Received'";
   }
 
   /// Orders created today. Admin omits [accountId] and sees every account.
@@ -148,17 +148,19 @@ class ApiConstants {
             : "+AND+(AccountId='$account'+OR+Opportunity.AccountId='$account')";
     return '$baseUrl/user/getData?sfQuery='
         'SELECT+Id,OrderNumber,QuoteId,CreatedDate,AccountId,Account.Name,'
-        'Opportunity.Name,Port_of_Loading__c,Port_of_Destination__c,'
+        'Opportunity.Name,Opportunity.Opp_From_RMS_App__c,'
+        'Port_of_Loading__c,Port_of_Destination__c,'
         'Vessel_Name__c,Voyage_Number__c,Tracking_Status__c,OrderReferenceNumber,'
         'Container_Number__c,Booked_Date__c,Custom_Status__c,Arrival_Date__c,'
         'Departure_Date__c'
-        '+FROM+Order+WHERE+CreatedDate=TODAY'
+        '+FROM+Order+WHERE+Opportunity.Opp_From_RMS_App__c=true'
+        '+AND+CreatedDate=TODAY'
         '$accountClause'
         '+ORDER+BY+CreatedDate+DESC';
   }
 
   static String getDataBookings(String accountId) {
-    return "$baseUrl/user/getData?sfQuery=SELECT+Id,OrderNumber,QuoteId,Opportunity.Name,Port_of_Loading__c,Port_of_Destination__c,Vessel_Name__c,Voyage_Number__c,Tracking_Status__c,OrderReferenceNumber,Container_Number__c,Booked_Date__c,Picked_Up_Date__c,Gated_In_Date__c,On_Board_Date__c,Vessel_Sailed_Date__c,Discharged_Date__c,Transshipment_Loaded_Date__c,Transshipment_Discharge_Date__c,Cleared_Date__c,Returned_Date__c,Custom_Status__c,Arrival_Date__c,Departure_Date__c+FROM+Order+WHERE+Opportunity.AccountId='$accountId'+AND+Opportunity.StageName!='Closed+Lost'";
+    return "$baseUrl/user/getData?sfQuery=SELECT+Id,OrderNumber,QuoteId,Opportunity.Name,Opportunity.Opp_From_RMS_App__c,Port_of_Loading__c,Port_of_Destination__c,Vessel_Name__c,Voyage_Number__c,Tracking_Status__c,OrderReferenceNumber,Container_Number__c,Booked_Date__c,Picked_Up_Date__c,Gated_In_Date__c,On_Board_Date__c,Vessel_Sailed_Date__c,Discharged_Date__c,Transshipment_Loaded_Date__c,Transshipment_Discharge_Date__c,Cleared_Date__c,Returned_Date__c,Custom_Status__c,Arrival_Date__c,Departure_Date__c+FROM+Order+WHERE+Opportunity.AccountId='$accountId'+AND+Opportunity.Opp_From_RMS_App__c=true+AND+Opportunity.StageName!='Closed+Lost'";
   }
 
   /// Quote container fields only (safe on Quote object — no Opportunity join).
@@ -172,14 +174,15 @@ class ApiConstants {
         "Net_Weight_KGS__c,Gross_Weight_KGS__c,Goods_Value__c,"
         "Origin_Port__r.Name,Destination_Port__r.Name,"
         "$quoteContainerSelectFields,"
-        "Opportunity.Name,Account.Name,AccountId "
+        "Opportunity.Name,Opportunity.Opp_From_RMS_App__c,Account.Name,AccountId "
         "FROM+Quote "
         "WHERE+AccountId='$accountId' "
+        "AND+Opportunity.Opp_From_RMS_App__c=true "
         "AND+Status+NOT+IN+('Accepted','Denied')";
   }
 
   static String getBookingSentToCustomer(String accountId) {
-    return "$baseUrl/user/getData?sfQuery=SELECT+Id,OrderNumber,Opportunity.Name,Port_of_Loading__c,Port_of_Destination__c,Vessel_Name__c,Voyage_Number__c,Tracking_Status__c,OrderReferenceNumber,Container_Number__c,Booked_Date__c,Picked_Up_Date__c,Gated_In_Date__c,On_Board_Date__c,Vessel_Sailed_Date__c,Discharged_Date__c,Transshipment_Loaded_Date__c,Transshipment_Discharge_Date__c,Cleared_Date__c,Returned_Date__c,Custom_Status__c,Arrival_Date__c,Departure_Date__c+FROM+Order+WHERE+Opportunity.AccountId='$accountId'+AND+Opportunity.StageName!='Closed+Lost'+AND+Custom_Status__c='Booking+Sent+to+Customer'+AND+Departure_Date__c!=NULL";
+    return "$baseUrl/user/getData?sfQuery=SELECT+Id,OrderNumber,Opportunity.Name,Opportunity.Opp_From_RMS_App__c,Port_of_Loading__c,Port_of_Destination__c,Vessel_Name__c,Voyage_Number__c,Tracking_Status__c,OrderReferenceNumber,Container_Number__c,Booked_Date__c,Picked_Up_Date__c,Gated_In_Date__c,On_Board_Date__c,Vessel_Sailed_Date__c,Discharged_Date__c,Transshipment_Loaded_Date__c,Transshipment_Discharge_Date__c,Cleared_Date__c,Returned_Date__c,Custom_Status__c,Arrival_Date__c,Departure_Date__c+FROM+Order+WHERE+Opportunity.AccountId='$accountId'+AND+Opportunity.Opp_From_RMS_App__c=true+AND+Opportunity.StageName!='Closed+Lost'+AND+Custom_Status__c='Booking+Sent+to+Customer'+AND+Departure_Date__c!=NULL";
   }
 
   static String get userBookingDetail => '$baseUrl/user/bookingItem?order_id=';
@@ -301,12 +304,13 @@ class ApiConstants {
       'Opportunity.Name,Opportunity.Opp_From_RMS_App__c,Account.Name,AccountId '
       'FROM+Quote+ORDER+BY+CreatedDate+DESC';
 
-  /// Orders on the given accounts. No `Opp_From_RMS_App__c` filter.
+  /// Orders on the given accounts whose opportunity was created in the app.
   static String ordersByAccountIds(List<String> accountIds) {
     final quoted = _soqlIdList(accountIds);
     return '$baseUrl/user/getData?sfQuery='
         'SELECT+Id,OrderNumber,QuoteId,AccountId,Opportunity.Name,'
-        'Opportunity.AccountId,Origin_Port__r.Name,Destination_Port__r.Name,'
+        'Opportunity.Opp_From_RMS_App__c,Opportunity.AccountId,'
+        'Origin_Port__r.Name,Destination_Port__r.Name,'
         'Vessel_Name__c,Voyage_Number__c,Tracking_Status__c,'
         'OrderReferenceNumber,Container_Number__c,Booked_Date__c,'
         'Picked_Up_Date__c,Gated_In_Date__c,On_Board_Date__c,'
@@ -316,6 +320,7 @@ class ApiConstants {
         'Arrival_Date__c,Departure_Date__c,TotalAmount,CurrencyIsoCode,'
         'CreatedDate '
         '+FROM+Order+WHERE+Opportunity.AccountId+IN+($quoted) '
+        '+AND+Opportunity.Opp_From_RMS_App__c=true '
         "+AND+Opportunity.StageName!='Closed+Lost' "
         '+ORDER+BY+Booked_Date__c+DESC+NULLS+LAST';
   }
@@ -324,7 +329,8 @@ class ApiConstants {
   static String quoteStatusesByAccountIds(List<String> accountIds) {
     final quoted = _soqlIdList(accountIds);
     return '$baseUrl/user/getData?sfQuery='
-        'SELECT+Id,Name,Status+FROM+Quote+WHERE+AccountId+IN+($quoted)';
+        'SELECT+Id,Name,Status+FROM+Quote+WHERE+AccountId+IN+($quoted)'
+        '+AND+Opportunity.Opp_From_RMS_App__c=true';
   }
 
   /// Order ids only — home order count, not the full order payload.
@@ -333,11 +339,12 @@ class ApiConstants {
     return '$baseUrl/user/getData?sfQuery='
         'SELECT+Id,OrderNumber+FROM+Order'
         '+WHERE+Opportunity.AccountId+IN+($quoted)'
+        '+AND+Opportunity.Opp_From_RMS_App__c=true'
         "+AND+Opportunity.StageName!='Closed+Lost'"
         '+AND+OrderNumber!=null';
   }
 
-  /// Quotes on the given accounts. No `Opp_From_RMS_App__c` filter.
+  /// Quotes on the given accounts whose opportunity was created in the app.
   static String quotesByAccountIds(List<String> accountIds) {
     final quoted = _soqlIdList(accountIds);
     return '$baseUrl/user/getData?sfQuery='
@@ -345,8 +352,9 @@ class ApiConstants {
         'CreatedDate,AccountId,Origin_Port__r.Name,Destination_Port__r.Name,'
         'Lead_Type__c,Goods_Value__c,Net_Weight_KGS__c,Gross_Weight_KGS__c,'
         '$quoteContainerSelectFields,'
-        'Opportunity.Name,Account.Name '
+        'Opportunity.Name,Opportunity.Opp_From_RMS_App__c,Account.Name '
         '+FROM+Quote+WHERE+AccountId+IN+($quoted)'
+        '+AND+Opportunity.Opp_From_RMS_App__c=true'
         '+ORDER+BY+CreatedDate+DESC';
   }
 
@@ -387,8 +395,10 @@ class ApiConstants {
         'SELECT+Id,Name,Status,ExpirationDate,GrandTotal,CurrencyIsoCode,'
         'CreatedDate,AccountId,Origin_Port__r.Name,Destination_Port__r.Name,'
         'Lead_Type__c,Goods_Value__c,Net_Weight_KGS__c,Gross_Weight_KGS__c,'
-        '$quoteContainerSelectFields '
+        '$quoteContainerSelectFields,'
+        'Opportunity.Name,Opportunity.Opp_From_RMS_App__c '
         "FROM+Quote+WHERE+AccountId='$accountId' "
+        'AND+Opportunity.Opp_From_RMS_App__c=true '
         'ORDER+BY+CreatedDate+DESC';
   }
 

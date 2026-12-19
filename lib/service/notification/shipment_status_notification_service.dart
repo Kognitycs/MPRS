@@ -11,6 +11,7 @@ import 'package:mprs_android/core/utils/shared_preferences.dart';
 import 'package:mprs_android/model/get_booking_list_model_new.dart' as booking;
 import 'package:mprs_android/model/get_shipment_model.dart';
 import 'package:mprs_android/model/notification_item.dart';
+import 'package:mprs_android/service/notification/notification_alert_ledger.dart';
 import 'package:mprs_android/service/notification/notification_inbox_store.dart';
 import 'package:mprs_android/service/notification/notification_service.dart';
 
@@ -21,8 +22,7 @@ class ShipmentStatusNotificationService {
   static const String _prefsPrefix = 'shipment_status_done_';
   static NotificationServices? _push;
 
-  static NotificationServices get _notifier =>
-      _push ??= NotificationServices();
+  static NotificationServices get _notifier => _push ??= NotificationServices();
 
   static const List<_ShipmentStep> _steps = [
     _ShipmentStep(
@@ -87,6 +87,26 @@ class ShipmentStatusNotificationService {
     ),
   ];
 
+  static bool _bookingFromRmsApp(Map<String, dynamic> json) {
+    final opportunity = json['Opportunity'] ?? json['opportunity'];
+    final candidates = <dynamic>[
+      if (opportunity is Map) ...[
+        opportunity['Opp_From_RMS_App__c'],
+        opportunity['OPP_FROM_RMS_APP__c'],
+        opportunity['opp_from_rms_app'],
+      ],
+      json['Opp_From_RMS_App__c'],
+      json['OPP_FROM_RMS_APP__c'],
+      json['opp_from_rms_app'],
+    ];
+    for (final value in candidates) {
+      if (value == true) return true;
+      final text = value?.toString().trim().toLowerCase();
+      if (text == 'true' || text == '1' || text == 'yes') return true;
+    }
+    return false;
+  }
+
   /// Load bookings for this account and save any missing status cards to SQLite.
   static Future<void> syncInboxFromBookings() async {
     if (AuthDataHelper.isInternalUser()) return;
@@ -99,8 +119,7 @@ class ShipmentStatusNotificationService {
     try {
       final response = await BaseClient().handleRequest(
         ApiRequest(
-          url:
-              ApiConstants.userBookingsList(accountId),
+          url: ApiConstants.userBookingsList(accountId),
           method: DioMethod.get,
         ),
       );
@@ -109,11 +128,10 @@ class ShipmentStatusNotificationService {
 
       final bookings = <booking.Records>[];
       for (final item in response['bookings'] as List<dynamic>? ?? []) {
-        if (item is Map) {
-          bookings.add(
-            booking.Records.fromJson(Map<String, dynamic>.from(item)),
-          );
-        }
+        if (item is! Map) continue;
+        final row = Map<String, dynamic>.from(item);
+        if (!_bookingFromRmsApp(row)) continue;
+        bookings.add(booking.Records.fromJson(row));
       }
 
       if (bookings.isNotEmpty) {
@@ -139,8 +157,7 @@ class ShipmentStatusNotificationService {
     try {
       final response = await BaseClient().handleRequest(
         ApiRequest(
-          url:
-              ApiConstants.detailedBooking(accountId, quoteId),
+          url: ApiConstants.detailedBooking(accountId, quoteId),
           method: DioMethod.get,
         ),
       );
@@ -204,8 +221,9 @@ class ShipmentStatusNotificationService {
 
       final notificationId = 'shipment_${orderId}_${step.key}';
       final statusChangedAt = _parseStatusInstant(order[step.dateField]);
-      final alreadySaved =
-          await NotificationDB.instance.existsById(notificationId);
+      final alreadySaved = await NotificationDB.instance.existsById(
+        notificationId,
+      );
 
       if (alreadySaved) {
         await _repairCardStatusTime(
@@ -253,8 +271,9 @@ class ShipmentStatusNotificationService {
     final fromPrefs = _loadKnownDonePrefs(orderId);
     if (fromPrefs.isNotEmpty) return fromPrefs;
 
-    final fromInbox =
-        await NotificationDB.instance.getShipmentStepKeysForOrder(orderId);
+    final fromInbox = await NotificationDB.instance.getShipmentStepKeysForOrder(
+      orderId,
+    );
     if (fromInbox.isNotEmpty) return fromInbox;
 
     return {};
@@ -351,7 +370,8 @@ class ShipmentStatusNotificationService {
       lastUpdatedBy: '',
       createdAt: statusChangedAt,
       updatedAt: statusChangedAt,
-      ownerAccountId: accountId.isNotEmpty ? accountId : existing.ownerAccountId,
+      ownerAccountId:
+          accountId.isNotEmpty ? accountId : existing.ownerAccountId,
     );
 
     await NotificationDB.instance.insert(item);
@@ -423,7 +443,9 @@ class ShipmentStatusNotificationService {
     if (!_hasDate(raw)) return '';
     try {
       final parsed = DateTime.parse(raw.toString());
-      return DateFormat('d\'${_daySuffix(parsed.day)}\' MMM yyyy').format(parsed);
+      return DateFormat(
+        'd\'${_daySuffix(parsed.day)}\' MMM yyyy',
+      ).format(parsed);
     } catch (_) {
       return raw.toString().trim();
     }
@@ -513,16 +535,29 @@ class ShipmentStatusNotificationService {
 
     NotificationInboxStore.instance.addNew(item);
 
-    if (showPush) {
-      try {
-        await _notifier.showLocalNotification(
-          title: header,
-          body: body,
-          payload: item.link,
-        );
-      } catch (e) {
-        debugPrint('⚠️ Shipment push display: $e');
-      }
+    // Historical steps are saved quietly. A real new step banners once.
+    await NotificationAlertLedger.ensureBaseline();
+    if (!showPush) {
+      await NotificationAlertLedger.markAlerted([id]);
+      debugPrint('🔔 Shipment inbox: $header @ $statusChangedAt');
+      return true;
+    }
+
+    if (NotificationAlertLedger.isAlerted(id)) {
+      debugPrint('🔔 Shipment inbox: $header @ $statusChangedAt');
+      return true;
+    }
+
+    await NotificationAlertLedger.markAlerted([id]);
+    try {
+      await _notifier.showLocalNotification(
+        title: header,
+        body: body,
+        payload: item.link,
+        dedupeKey: id,
+      );
+    } catch (e) {
+      debugPrint('⚠️ Shipment push display: $e');
     }
 
     debugPrint('🔔 Shipment inbox: $header @ $statusChangedAt');

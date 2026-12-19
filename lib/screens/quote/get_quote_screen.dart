@@ -556,6 +556,22 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
     super.dispose();
   }
 
+  /// Rate the user opened: same MLO, and the container size when one is set.
+  PricebookEntryModel? _selectedRateEntry() {
+    if (Get.isRegistered<SearchRouteController>()) {
+      final anchor =
+          Get.find<SearchRouteController>().internalMatchedRateEntry;
+      if (anchor != null) return anchor;
+    }
+    final entries = widget.pricebookEntries ?? [];
+    if (entries.isEmpty) return null;
+    final mlo = widget.selectedMloCode?.trim() ?? '';
+    for (final entry in entries) {
+      if (mlo.isEmpty || entry.mloCode.trim() == mlo) return entry;
+    }
+    return entries.first;
+  }
+
   List<_QuoteLineItem> _buildLineItems() {
     final allEntries = widget.pricebookEntries ?? [];
 
@@ -957,6 +973,18 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
         );
         return false;
       }
+      final selectedRate = _selectedRateEntry();
+      final mloCode =
+          (widget.selectedMloCode?.trim().isNotEmpty == true
+                  ? widget.selectedMloCode!.trim()
+                  : selectedRate?.mloCode.trim()) ??
+              '';
+      final mloId = selectedRate?.mloId.trim() ?? '';
+      final containerSize =
+          (selectedContainerSize?.trim().isNotEmpty == true
+                  ? selectedContainerSize!.trim()
+                  : widget.initialContainerSize?.trim()) ??
+              '';
 
       // ── Build quote payload ───────────────────────────────────────────
       final ts = DateTime.now().millisecondsSinceEpoch % 100000;
@@ -1004,6 +1032,12 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
           'additionalInfo': additionalInfoController.text,
           'grossWeight': grossWeight,
           'validFrom': formattedDate,
+          'validTill':
+              SearchRouteController.validTillFromValidFrom(formattedDate) ??
+              formattedDate,
+          if (mloCode.isNotEmpty) 'MLO_Code__c': mloCode,
+          if (mloId.isNotEmpty) 'MLO_Name__c': mloId,
+          if (containerSize.isNotEmpty) 'Container_size__c': containerSize,
         },
         'quoteLineItems':
             lineItems
@@ -1026,16 +1060,13 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
       _logQuotePricebookAlignment(lineItems, pricebook2Id);
 
       final lineItemsOut = quotePayload['quoteLineItems'] as List<dynamic>;
-      if (lineItemsOut.isNotEmpty) {
-        final firstLine = lineItemsOut.first;
-        if (firstLine is Map) {
-          debugPrint(
-            '📋 ${AppConfig.environmentName} line 1 '
-            'Product=${firstLine['Product']} '
-            'Pricebook2Id=${firstLine['Pricebook2Id']} '
-            'TaxPercent=${firstLine['TaxPercent']}',
-          );
-        }
+      for (final raw in lineItemsOut) {
+        if (raw is! Map) continue;
+        debugPrint(
+          '📋 ${AppConfig.environmentName} line '
+          'Product=${raw['Product']} '
+          'TaxPercent=${raw['TaxPercent']}',
+        );
       }
 
       debugPrint('📤 FINAL QUOTE PAYLOAD:\n${jsonEncode(quotePayload)}');

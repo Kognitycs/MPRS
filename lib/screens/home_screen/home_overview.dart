@@ -336,14 +336,14 @@ class HomeTodayStats {
 
     final accountId = _homeAccountId();
     for (final quote in quotes.quotesList) {
-      if (countEveryAccount) {
-        if (!quote.isOpportunityFromRms) continue;
-      } else if (!_quoteBelongsToAccount(quote, accountId)) {
+      if (!quote.isOpportunityFromRms) continue;
+      if (!countEveryAccount && !_quoteBelongsToAccount(quote, accountId)) {
         continue;
       }
       add(quote.id, quote.status ?? '', quote.shouldShowInQuotationsList);
     }
     for (final quote in bookings.inProgressAdminQuoteById.values) {
+      if (!quote.isOpportunityFromRms) continue;
       if (!countEveryAccount && !_quoteBelongsToAccount(quote, accountId)) {
         continue;
       }

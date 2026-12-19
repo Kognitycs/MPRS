@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:mprs_android/core/auth_data_helper.dart';
 import 'package:mprs_android/core/constants/app_colors.dart';
 import 'package:mprs_android/service/fcm_token_service.dart';
+import 'package:mprs_android/service/notification/notification_alert_ledger.dart';
 import 'package:mprs_android/service/notification/notification_poll_service.dart';
 import 'package:mprs_android/service/notification/notification_service.dart';
 import 'package:mprs_android/screens/home_screen/home_screen.dart';
@@ -71,6 +72,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     NotificationServices.onOpenNotificationTab = _openNotifications;
 
     if (Firebase.apps.isNotEmpty) {
+      // Record the install baseline before FCM can replay older pushes.
+      NotificationAlertLedger.ensureBaseline();
       _notificationServices = NotificationServices();
       _initFCM();
       _startNotificationPolling();
