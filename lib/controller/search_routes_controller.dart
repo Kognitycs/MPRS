@@ -970,6 +970,14 @@ class SearchRouteController extends GetxController {
     final packages =
         packagesCtrl.text.trim().isEmpty ? "1" : packagesCtrl.text.trim();
     final selectedService = serviceType.value?.trim();
+    final goodsValueText = cargoValueCtrl.text.trim();
+    final goodsValueParsed = double.tryParse(goodsValueText);
+    final goodsValue =
+        goodsValueText.isEmpty ||
+                goodsValueParsed == null ||
+                goodsValueParsed < 0
+            ? 0
+            : goodsValueParsed.round();
 
     final body = {
       "Name": opportunityName,
@@ -986,6 +994,8 @@ class SearchRouteController extends GetxController {
       "weightPerContainer": weightText,
 
       "commodity": commodityText,
+
+      "goodsValue": goodsValue,
 
       "opp_from_rms_app": activeRmsUser,
 
@@ -1187,13 +1197,16 @@ class SearchRouteController extends GetxController {
             body['data'] as List<dynamic>? ??
             [];
 
+        final selectedType =
+            types.isNotEmpty ? types.first : containerType;
         final List<PricebookEntryModel> parsed =
             PricebookEntryModel.visibleForSearch(
               entries.map((e) => PricebookEntryModel.fromJson(e)),
               validFrom: validFromDate.value,
+              containerType: selectedType,
             );
         debugPrint(
-          '📦 Pricebook rows kept after MLO and validity check: ${parsed.length}',
+          '📦 Pricebook rows kept after MLO, validity, and $selectedType check: ${parsed.length}',
         );
 
         // Deduplicate mlo+size; for multiple OCEAN FREIGHT rows, prefer the MLO's

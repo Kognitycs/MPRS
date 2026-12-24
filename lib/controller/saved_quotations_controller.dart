@@ -63,8 +63,11 @@ class SavedQuotationsController extends GetxController {
     fetchSavedQuotes();
   }
 
-  Future<void> fetchSavedQuotes() async {
+  Future<void> fetchSavedQuotes({bool forceRefresh = false}) async {
     debugPrint("🔄 fetchSavedQuotes Started...");
+    if (forceRefresh) {
+      ApiProvider().clearListCaches();
+    }
 
     // Snapshot the account ID we're fetching for, so we can detect staleness.
     final fetchingForAccount = _currentAccountId;

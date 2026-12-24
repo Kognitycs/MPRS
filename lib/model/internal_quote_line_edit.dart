@@ -52,6 +52,15 @@ double defaultTaxPercentForProduct(String productName) {
   return productName.toUpperCase().contains('OCEAN FREIGHT') ? 5 : 18;
 }
 
+/// Skip auto-included port **THC** rows (must be chosen separately).
+/// **THCL** and similar names stay — they contain the substring `thc`.
+bool shouldExcludeFromAutoQuoteLines(String productName) {
+  final lower = productName.toLowerCase().trim();
+  if (lower.isEmpty) return false;
+  if (lower.contains('thcl')) return false;
+  return lower.contains('thc');
+}
+
 /// Most frequent non-empty `Pricebook2Id` on rows for this MLO (search results).
 String? dominantPricebook2IdForMlo(
   List<PricebookEntryModel> allEntries,
@@ -127,11 +136,12 @@ List<InternalQuoteLineEdit> buildInternalQuoteLineEdits({
   // All MLO charges for container size (Edit price list — same as legacy quote build).
   final entries =
       allEntries.where((e) {
-        if (e.productName.toLowerCase().contains('thc')) return false;
+        if (shouldExcludeFromAutoQuoteLines(e.productName)) return false;
         if (anchorMlo.isNotEmpty && e.mloCode.trim() != anchorMlo) return false;
         if (selectedSize.isEmpty) return true;
         final apiSize = _normalizeSize(e.containerSize);
         if (apiSize.isEmpty) return true;
+        if (apiSize == selectedSize) return true;
         return apiSize.contains(selectedSize) || selectedSize.contains(apiSize);
       }).toList();
 

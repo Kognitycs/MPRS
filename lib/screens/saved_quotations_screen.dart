@@ -31,7 +31,7 @@ class _SavedQuotationsScreenState extends State<SavedQuotationsScreen> {
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      controller.ensureQuotesLoaded(forceRefresh: true);
+      controller.ensureQuotesLoaded();
     });
   }
 
@@ -41,7 +41,7 @@ class _SavedQuotationsScreenState extends State<SavedQuotationsScreen> {
       backgroundColor: AppColors.background,
       appBar: CommonAppBar(
         title: "Recent Quotations",
-        onActionPressed: () => controller.fetchSavedQuotes(),
+        onActionPressed: () => controller.fetchSavedQuotes(forceRefresh: true),
       ),
       body: GetBuilder<SavedQuotationsController>(
         builder: (ctrl) {

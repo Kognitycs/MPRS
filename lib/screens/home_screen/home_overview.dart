@@ -284,19 +284,7 @@ class HomeTodayStats {
   }
 
   static bool _isOrderRecord(Records record) {
-    final status =
-        (record.trackingStatusC ?? '').toString().trim().toLowerCase();
-    if (status == 'reserved') return false;
-    final id = record.id?.toString().trim() ?? '';
-    final quoteId = record.quoteId?.toString().trim() ?? '';
-    final orderNo =
-        (record.orderNumber ?? record.orderReferenceNumber ?? '')
-            .toString()
-            .trim();
-    if (orderNo.isNotEmpty) return true;
-    if (id.startsWith('801')) return true;
-    if (quoteId.isNotEmpty && quoteId == id) return false;
-    return id.isNotEmpty;
+    return BookingController.isBookedOrderRow(record);
   }
 
   static List<_QuoteCountRow> _visibleQuotes(

@@ -5,6 +5,7 @@ import 'package:mprs_android/controller/booking_controller.dart';
 import 'package:mprs_android/core/auth_data_helper.dart';
 import 'package:mprs_android/core/constants/api_provider.dart';
 import 'package:mprs_android/model/get_booking_list_model_new.dart';
+import 'package:mprs_android/model/get_quote_detail_model.dart';
 import 'package:mprs_android/model/saved_quotations_model.dart';
 import 'package:mprs_android/screens/booking/booking_detail_screen.dart';
 import 'package:mprs_android/screens/main_tabs.dart';
@@ -114,18 +115,18 @@ class _BookingScreenState extends State<BookingScreen>
 
   /// Reloads the list for the tab on screen. Book mode is the quotations
   /// filters (All, Presented, Draft, Accepted, Expired), which share one fetch.
-  Future<void> _refreshCurrentList() async {
+  Future<void> _refreshCurrentList({bool forceRefresh = false}) async {
     if (_isCurrentTabLoading()) return;
     if (widget.mode == BookingScreenMode.shipments) {
       if (selectedTab == 1) {
-        await controller.getInProgressBookings();
+        await controller.getInProgressBookings(forceRefresh: forceRefresh);
       } else {
-        await controller.getConfirmedBookings();
+        await controller.getConfirmedBookings(forceRefresh: forceRefresh);
       }
       return;
     }
     if (selectedTab == 1 || _isAdminUser) {
-      await controller.getInProgressBookings();
+      await controller.getInProgressBookings(forceRefresh: forceRefresh);
     }
   }
 
@@ -329,7 +330,7 @@ class _BookingScreenState extends State<BookingScreen>
           ),
       child: RefreshIndicator(
         color: _navy,
-        onRefresh: _refreshCurrentList,
+        onRefresh: () => _refreshCurrentList(forceRefresh: true),
         child: ListView.builder(
           physics: const AlwaysScrollableScrollPhysics(),
           itemCount: itemCount,
@@ -434,6 +435,9 @@ class _BookingScreenState extends State<BookingScreen>
     final showOtherCharges = _quoteShowsOtherCharges(booking, ctrl);
     final status = _quoteStatus(booking, ctrl);
     final quoteNo = _trimText(booking.quoteName ?? adminSeed?.name);
+    final orderNo = _trimText(
+      booking.orderNumber ?? booking.orderReferenceNumber,
+    );
     final route = [
       if (pol.isNotEmpty) pol,
       if (pod.isNotEmpty) pod,
@@ -512,8 +516,7 @@ class _BookingScreenState extends State<BookingScreen>
                         ),
                         if (quoteNo.isNotEmpty) ...[
                           const SizedBox(height: 4),
-                          Text(
-                            quoteNo,
+                          Text( "Quote No: ${quoteNo}",
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -523,9 +526,24 @@ class _BookingScreenState extends State<BookingScreen>
                             ),
                           ),
                         ],
-                        const SizedBox(height: 12),
+                        if (!SavedQuotationsModel.isDraftStatus(status) &&
+                            !SavedQuotationsModel.isPendingStatus(status) &&
+                            !SavedQuotationsModel.isExpiredStatus(status)) ...[
+                          const SizedBox(height: 4),
+                          Text("Order No: ${
+                            orderNo.isNotEmpty ? orderNo : 'in progress'}",
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF667085),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
                         Row(
-                          crossAxisAlignment: CrossAxisAlignment.end,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Expanded(
                               child: Column(
@@ -611,14 +629,6 @@ class _BookingScreenState extends State<BookingScreen>
     final seed = ctrl.inProgressAdminQuoteById[id];
     final shipment = ctrl.inProgressShipmentRecordById[id];
     for (final raw in [
-      booking.createdDate,
-      seed?.createdDateC,
-      shipment?.createdDate,
-    ]) {
-      final formatted = _validTillFromCreated(raw);
-      if (formatted != null) return formatted;
-    }
-    for (final raw in [
       booking.expirationDate,
       seed?.expirationDate,
       shipment?.expirationDate,
@@ -627,19 +637,6 @@ class _BookingScreenState extends State<BookingScreen>
       if (formatted != null) return formatted;
     }
     return '';
-  }
-
-  /// Valid Till is the quote created date plus 2 days.
-  String? _validTillFromCreated(dynamic raw) {
-    if (raw == null) return null;
-    final text = raw.toString().trim();
-    if (text.isEmpty || text == 'null') return null;
-    final created = DateTime.tryParse(text.split('T').first);
-    if (created == null) return null;
-    final till = created.add(const Duration(days: 2));
-    final iso =
-        '${till.year}-${till.month.toString().padLeft(2, '0')}-${till.day.toString().padLeft(2, '0')}';
-    return Records.formatListDate(iso);
   }
 
   bool _quoteShowsOtherCharges(Records booking, BookingController ctrl) {
@@ -1152,15 +1149,24 @@ class _BookingScreenState extends State<BookingScreen>
       fill('Container_Type__c', booking.containerTypeC);
       fill('Mode_of_Shipment__c', booking.modeOfShipmentC);
       fill('Lead_Type__c', booking.leadTypeC);
+      fill('Load_Type__c', booking.leadTypeC);
+      fill('Commodity__c', booking.commodityC);
+      fill('Commodities__c', booking.commodityC);
       fill('Account_Name', booking.accountName);
 
       await Get.to(
         () => const BookingDetailScreen(),
-        arguments: {'orderId': orderId, 'detailData': detail},
+        arguments: {
+          'orderId': orderId,
+          'detailData': detail,
+          'quoteLineItems': List<GetQuoteDetailModel>.from(
+            ctrl.bookingQuoteLineItems,
+          ),
+        },
       );
       if (!mounted) return;
       setState(() => selectedTab = 0);
-      controller.getConfirmedBookings();
+      controller.getConfirmedBookings(forceRefresh: true);
     } finally {
       if (mounted) setState(() => _openingOrderId = null);
     }
@@ -1234,7 +1240,7 @@ class _BookingScreenState extends State<BookingScreen>
   Widget _buildEmptyState() {
     return RefreshIndicator(
       color: _navy,
-      onRefresh: _refreshCurrentList,
+      onRefresh: () => _refreshCurrentList(forceRefresh: true),
       child: LayoutBuilder(
         builder: (context, constraints) {
           return ListView(
@@ -1332,7 +1338,7 @@ class _BookingScreenState extends State<BookingScreen>
 
     return RefreshIndicator(
       color: _navy,
-      onRefresh: _refreshCurrentList,
+      onRefresh: () => _refreshCurrentList(forceRefresh: true),
       child: LayoutBuilder(
         builder: (context, constraints) {
           return ListView(

@@ -14,6 +14,7 @@ import 'package:mprs_android/model/order_document_model.dart';
 import 'package:mprs_android/model/saved_quotations_model.dart';
 import 'package:mprs_android/core/utils/url_launcher_helper.dart';
 import 'package:mprs_android/screens/support_screen.dart';
+import 'package:mprs_android/widget/quote_line_items_card.dart';
 
 /// Quote card detail — matches Quote Details design; opens from shipment or saved quote card.
 class QuoteCardDetailScreen extends StatefulWidget {
@@ -473,17 +474,10 @@ class _QuoteCardDetailScreenState extends State<QuoteCardDetailScreen> {
   }
 
   String get _expirationDate {
-    final createdRaw = _quoteData.createdDateC ?? widget.quote.createdDateC;
-    final created = DateTime.tryParse(
-      createdRaw?.toString().split('T').first ?? '',
-    );
-    if (created != null) {
-      return DateFormat(
-        'dd MMM yyyy',
-      ).format(created.add(const Duration(days: 2)));
-    }
     final formatted = _formatDisplayDate(
-      widget.shipmentRecord?.expirationDate ?? _quoteData.expirationDate,
+      _quoteData.expirationDate ??
+          widget.quote.expirationDate ??
+          widget.shipmentRecord?.expirationDate,
     );
     if (formatted.isNotEmpty) return formatted;
     return '—';
@@ -677,7 +671,7 @@ class _QuoteCardDetailScreenState extends State<QuoteCardDetailScreen> {
         ),
       );
     }
-    return _buildLineItemsCard(items);
+    return QuoteLineItemsCard(items: items);
   }
 
   String get _createdOn {
@@ -993,93 +987,6 @@ class _QuoteCardDetailScreenState extends State<QuoteCardDetailScreen> {
     );
   }
 
-  Widget _buildLineItemsCard(List<GetQuoteDetailModel> items) {
-    return _sectionCard(
-      title: 'Quote Line Items',
-      child: Column(
-        children: List.generate(items.length, (index) {
-          final item = items[index];
-          final qty = item.quantity?.toInt() ?? 0;
-          final amount = _lineItemAmount(item);
-          return Column(
-            children: [
-              if (index > 0) _divider(),
-              InkWell(
-                onTap: () => _showLineItemSheet(item),
-                borderRadius: BorderRadius.circular(8),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              (item.product ?? item.description ?? 'Charge')
-                                  .toUpperCase(),
-                              style: AppTextStyles.montserratBold.copyWith(
-                                fontSize: 13,
-                                color: Colors.black87,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              item.chargeType ?? '—',
-                              style: AppTextStyles.montserratMedium.copyWith(
-                                fontSize: 12,
-                                color: Colors.grey.shade600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(
-                            'Qty $qty',
-                            style: AppTextStyles.montserratMedium.copyWith(
-                              fontSize: 12,
-                              color: Colors.grey.shade600,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                _formatMoney(
-                                  amount,
-                                  currency: item.displayCurrency,
-                                ),
-                                style: AppTextStyles.montserratBold.copyWith(
-                                  fontSize: 14,
-                                  color: Colors.black87,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              Icon(
-                                Icons.chevron_right,
-                                color: Colors.grey.shade500,
-                                size: 22,
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          );
-        }),
-      ),
-    );
-  }
-
   Widget _buildBottomButton() {
     return SafeArea(
       top: false,
@@ -1130,82 +1037,6 @@ class _QuoteCardDetailScreenState extends State<QuoteCardDetailScreen> {
     );
   }
 
-  Widget _infoRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            flex: 2,
-            child: Text(
-              label,
-              style: AppTextStyles.montserratMedium.copyWith(
-                fontSize: 14,
-                color: Colors.grey.shade700,
-              ),
-            ),
-          ),
-          Expanded(
-            flex: 3,
-            child: Text(
-              value,
-              textAlign: TextAlign.right,
-              style: AppTextStyles.montserratSemiBold.copyWith(
-                fontSize: 14,
-                color: Colors.black87,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _divider() => Divider(height: 1, color: Colors.grey.shade200);
-
-  void _showLineItemSheet(GetQuoteDetailModel item) {
-    showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder:
-          (ctx) => Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.product ?? 'Line item',
-                  style: AppTextStyles.montserratBold.copyWith(fontSize: 16),
-                ),
-                const SizedBox(height: 12),
-                _infoRow('Charge type', item.chargeType ?? '—'),
-                _infoRow('Quantity', '${item.quantity?.toInt() ?? 0}'),
-                _infoRow(
-                  'Amount',
-                  _formatMoney(
-                    _lineItemAmount(item),
-                    currency: item.displayCurrency,
-                  ),
-                ),
-                _infoRow(
-                  'Selling price',
-                  _formatMoney(
-                    _lineSellingUnitPrice(item),
-                    currency: item.displayCurrency,
-                  ),
-                ),
-                if (item.displayCurrency.isNotEmpty)
-                  _infoRow('Currency', item.displayCurrency),
-                const SizedBox(height: 8),
-              ],
-            ),
-          ),
-    );
-  }
 }
 
 /// Swipe-to-reserve on quote detail (same interaction as slide-to-download on Get Quote).

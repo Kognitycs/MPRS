@@ -14,7 +14,7 @@ class BookingSuccessScreen extends StatelessWidget {
 
   static void goToShipments() {
     Get.offAll(
-      () => const MainScreen(initialTab: 3, initialShipmentsTab: 0),
+      () => const MainScreen(initialTab: 3, initialShipmentsTab: 1),
     );
   }
 

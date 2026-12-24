@@ -145,6 +145,27 @@ class SalesAccountLoad {
 class SalesAccountDirectory {
   static const accountSearchPageSize = 50;
 
+  static final Map<String, SalesAccountLoad> _accountSearchCache = {};
+  static final Map<String, Future<SalesAccountLoad>> _accountSearchInFlight =
+      {};
+  static SalesAccountLoad? _currentUserCache;
+  static String? _currentUserCacheKey;
+
+  static String _sessionKey() {
+    final userId = AuthDataHelper.getUserId().trim();
+    final email = _loginEmail().trim().toLowerCase();
+    return '$userId|$email';
+  }
+
+  /// Drops account search and internal portfolio caches for this session.
+  static void clearSessionCache() {
+    _accountSearchCache.clear();
+    _accountSearchInFlight.clear();
+    _currentUserCache = null;
+    _currentUserCacheKey = null;
+    _currentUserLoad = null;
+  }
+
   /// Admin, superAdmin, and internal users can query the account cache.
   static bool canSearchAccountCatalog() {
     final type = AuthDataHelper.getUserType().toLowerCase().trim();
@@ -161,6 +182,7 @@ class SalesAccountDirectory {
     int limit = accountSearchPageSize,
     String? country,
     String? city,
+    bool forceRefresh = false,
   }) async {
     final token = AuthDataHelper.getToken().trim();
     if (token.isEmpty) {
@@ -175,6 +197,45 @@ class SalesAccountDirectory {
 
     final safePage = page < 1 ? 1 : page;
     final safeLimit = limit < 1 ? accountSearchPageSize : limit;
+    final cacheKey =
+        '${_sessionKey()}|$safePage|$safeLimit|${search?.trim() ?? ''}|'
+        '${country?.trim() ?? ''}|${city?.trim() ?? ''}';
+    if (!forceRefresh) {
+      final cached = _accountSearchCache[cacheKey];
+      if (cached != null) return cached;
+      final inFlight = _accountSearchInFlight[cacheKey];
+      if (inFlight != null) return inFlight;
+    }
+
+    final request = _loadAllAccountsUncached(
+      page: safePage,
+      search: search,
+      limit: safeLimit,
+      country: country,
+      city: city,
+      cacheKey: cacheKey,
+    );
+    _accountSearchInFlight[cacheKey] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_accountSearchInFlight[cacheKey], request)) {
+        _accountSearchInFlight.remove(cacheKey);
+      }
+    }
+  }
+
+  static Future<SalesAccountLoad> _loadAllAccountsUncached({
+    required int page,
+    required String? search,
+    required int limit,
+    required String? country,
+    required String? city,
+    required String cacheKey,
+  }) async {
+    final token = AuthDataHelper.getToken().trim();
+    final safePage = page;
+    final safeLimit = limit;
     try {
       final url = ApiConstants.accountSearch(
         search: search,
@@ -195,13 +256,15 @@ class SalesAccountDirectory {
           parsed.choices.isNotEmpty &&
           (parsed.hasNextPage ||
               (parsed.totalPages > 0 && safePage < parsed.totalPages));
-      return SalesAccountLoad(
+      final loaded = SalesAccountLoad(
         choices: parsed.choices,
         page: parsed.page <= 0 ? safePage : parsed.page,
         totalPages: parsed.totalPages <= 0 ? 1 : parsed.totalPages,
         totalRecords: parsed.totalRecords,
         hasNextPage: more,
       );
+      _accountSearchCache[cacheKey] = loaded;
+      return loaded;
     } catch (e) {
       debugPrint('SalesAccountDirectory loadAllAccounts: $e');
       return const SalesAccountLoad(
@@ -303,15 +366,29 @@ class SalesAccountDirectory {
   /// Internal user (Home Accounts, Search Rates) — same Contact.Email POST as
   /// admin add/edit Internal user, plus GET OwnerId portfolio and profile tag.
   /// Concurrent callers share one in-flight load.
-  static Future<SalesAccountLoad> loadForCurrentUser() {
+  static Future<SalesAccountLoad> loadForCurrentUser({
+    bool forceRefresh = false,
+  }) {
     if (!_isInternalSalesUser()) {
       return Future.value(const SalesAccountLoad(choices: []));
     }
+    final sessionKey = _sessionKey();
+    if (!forceRefresh &&
+        _currentUserCache != null &&
+        _currentUserCacheKey == sessionKey) {
+      return Future.value(_currentUserCache);
+    }
     final existing = _currentUserLoad;
-    if (existing != null) return existing;
+    if (!forceRefresh && existing != null) return existing;
     final run = _loadForCurrentUser();
     _currentUserLoad = run;
-    return run.whenComplete(() {
+    return run.then((loaded) {
+      if (loaded.errorMessage == null || loaded.choices.isNotEmpty) {
+        _currentUserCache = loaded;
+        _currentUserCacheKey = sessionKey;
+      }
+      return loaded;
+    }).whenComplete(() {
       if (identical(_currentUserLoad, run)) _currentUserLoad = null;
     });
   }

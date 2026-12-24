@@ -79,6 +79,8 @@ class _HomeScreenState extends State<HomeScreen> {
       if (mounted) setState(() => _activityRefresh++);
       return;
     }
+    ApiProvider().clearListCaches();
+    BookingController.clearCargoQuoteCache();
     await Future.wait([
       // Admin: all RMS booked orders (`fetchAdminRmsBookedOrders`). Others: by account.
       bookingController.getConfirmedBookings(
@@ -400,7 +402,7 @@ class _HomeScreenState extends State<HomeScreen> {
               Padding(
                 padding: const EdgeInsets.all(12.0),
                 child: Text(
-                  "v1.2.1",
+                  "v1.2.5",
                   style: TextStyle(color: Colors.grey[700]),
                 ),
               ),

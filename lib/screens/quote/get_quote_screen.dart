@@ -7,6 +7,7 @@ import 'package:mprs_android/core/app_config.dart';
 import 'package:mprs_android/core/utils/api_error_utils.dart';
 import 'package:mprs_android/core/auth_data_helper.dart';
 import 'package:mprs_android/core/constants/api_constants.dart';
+import 'package:mprs_android/core/constants/api_provider.dart';
 import 'package:mprs_android/core/constants/app_colors.dart';
 import 'package:mprs_android/core/constants/app_strings.dart';
 import 'package:mprs_android/model/internal_quote_line_edit.dart';
@@ -304,9 +305,25 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
     ],
   };
 
-  List<String> get _currentSizes =>
+  /// Size chosen on the rate. Shown even when it is not in the dropdown list.
+  String? get _displayedContainerSize {
+    final selected = selectedContainerSize?.trim() ?? '';
+    if (selected.isNotEmpty) return selected;
+    final incoming = widget.initialContainerSize?.trim() ?? '';
+    return incoming.isEmpty ? null : incoming;
+  }
+
+  List<String> get _currentSizes {
+    final sizes = List<String>.from(
       _containerSizeMap[selectedContainerType] ??
-      _containerSizeMap['__default__']!;
+          _containerSizeMap['__default__']!,
+    );
+    final shown = _displayedContainerSize;
+    if (shown != null && !sizes.contains(shown)) {
+      sizes.insert(0, shown);
+    }
+    return sizes;
+  }
 
   List<String> get _loadTypes => ['FCL', 'LCL'];
 
@@ -407,11 +424,16 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
 
     final sizes =
         _containerSizeMap[mappedType] ?? _containerSizeMap['__default__']!;
-    final incoming = widget.initialContainerSize ?? '';
-    selectedContainerSize =
-        sizes.any((e) => normalize(e) == normalize(incoming))
-            ? sizes.firstWhere((e) => normalize(e) == normalize(incoming))
-            : null;
+    final incoming = (widget.initialContainerSize ?? '').trim();
+    if (incoming.isEmpty) {
+      selectedContainerSize = null;
+    } else if (sizes.any((e) => normalize(e) == normalize(incoming))) {
+      selectedContainerSize = sizes.firstWhere(
+        (e) => normalize(e) == normalize(incoming),
+      );
+    } else {
+      selectedContainerSize = incoming;
+    }
 
     numberOfContainersController.text = widget.initialContainerQuantity ?? '1';
     polId = widget.initialPolId;
@@ -567,6 +589,9 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
     if (entries.isEmpty) return null;
     final mlo = widget.selectedMloCode?.trim() ?? '';
     for (final entry in entries) {
+      if (!entry.matchesSelectedContainerType(selectedContainerType)) {
+        continue;
+      }
       if (mlo.isEmpty || entry.mloCode.trim() == mlo) return entry;
     }
     return entries.first;
@@ -612,9 +637,11 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
 
     final entries =
         allEntries.where((e) {
-          // Never auto-include THC — it must be explicitly selected
-          if (e.productName.toLowerCase().contains('thc')) return false;
+          if (shouldExcludeFromAutoQuoteLines(e.productName)) return false;
           if (mlo.isNotEmpty && e.mloCode.trim() != mlo) return false;
+          if (!e.matchesSelectedContainerType(selectedContainerType)) {
+            return false;
+          }
 
           // No size selected — include everything
           if (selectedSize.isEmpty) return true;
@@ -1089,6 +1116,7 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
           portOfDischarge: podController.text.trim(),
         );
         _snack('✅ Quote submitted successfully!', Colors.green);
+        ApiProvider().clearListCaches();
         if (Get.isRegistered<SavedQuotationsController>()) {
           await Get.find<SavedQuotationsController>().fetchSavedQuotes();
         }
@@ -1452,10 +1480,7 @@ class _GetQuoteScreenState extends State<GetQuoteScreen> {
                     child: _fancyDropdown(
                       label: 'Container Size',
                       icon: Icons.straighten_rounded,
-                      value:
-                          _currentSizes.contains(selectedContainerSize)
-                              ? selectedContainerSize
-                              : null,
+                      value: _displayedContainerSize,
                       items: _currentSizes,
                       readOnly: true,
                     ),

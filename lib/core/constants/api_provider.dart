@@ -27,6 +27,7 @@ import 'base_client.dart';
 import 'data_response.dart';
 import '../../service/http_client_helper.dart';
 import '../../service/sales_account_directory.dart';
+import '../../service/commodity_session_cache.dart';
 import '../../service/reserved_quote_store.dart';
 import '../../service/fcm_token_service.dart';
 import '../../core/database/notification_db.dart';
@@ -71,6 +72,18 @@ class InProgressShipmentData {
   });
 }
 
+class _QuoteOrderPlacement {
+  final Set<String> bookedQuoteIds;
+  final Set<String> acceptedQuoteIds;
+  final Map<String, String> orderNumberByQuoteId;
+
+  const _QuoteOrderPlacement({
+    this.bookedQuoteIds = const {},
+    this.acceptedQuoteIds = const {},
+    this.orderNumberByQuoteId = const {},
+  });
+}
+
 class ApiProvider {
   static final ApiProvider _singleton = ApiProvider._internal();
   late BaseClient _baseClient;
@@ -80,6 +93,25 @@ class ApiProvider {
   Future<List<SavedQuotationsModel>>? _appCreatedQuotesInFlight;
   static const _appCreatedQuotesTtl = Duration(seconds: 90);
 
+  final Map<String, List<SavedQuotationsModel>> _portfolioQuotesCache = {};
+  final Map<String, Future<List<SavedQuotationsModel>>>
+  _portfolioQuotesInFlight = {};
+  final Map<String, List<booking.Records>> _portfolioOrdersCache = {};
+  final Map<String, Future<List<booking.Records>>> _portfolioOrdersInFlight =
+      {};
+  List<booking.Records>? _adminBookedOrdersCache;
+  Future<List<booking.Records>>? _adminBookedOrdersInFlight;
+  final Map<String, List<SavedQuotationsModel>> _mergedAccountQuotesCache = {};
+  final Map<String, Future<List<SavedQuotationsModel>>>
+  _mergedAccountQuotesInFlight = {};
+  final Map<String, InProgressShipmentData> _inProgressCache = {};
+  final Map<String, Future<InProgressShipmentData>> _inProgressInFlight = {};
+  final Map<String, SavedQuotationsModel> _quoteContainerCache = {};
+  final Map<String, DataResponse<List<SavedQuotationsModel>>>
+  _externalQuotesCache = {};
+  final Map<String, Future<DataResponse<List<SavedQuotationsModel>>>>
+  _externalQuotesInFlight = {};
+
   /// Set after each document fetch for debug (backend vs UI).
   static OrderDocumentsFetchStats? lastDocumentStats;
 
@@ -87,6 +119,32 @@ class ApiProvider {
     _appCreatedQuotesCache = null;
     _appCreatedQuotesCachedAt = null;
     _appCreatedQuotesInFlight = null;
+  }
+
+  /// Drops quote, order, and in-progress list caches. Screens and filters stay
+  /// the same; the next load downloads again.
+  void clearListCaches() {
+    clearAppCreatedQuotesCache();
+    _portfolioQuotesCache.clear();
+    _portfolioQuotesInFlight.clear();
+    _portfolioOrdersCache.clear();
+    _portfolioOrdersInFlight.clear();
+    _adminBookedOrdersCache = null;
+    _adminBookedOrdersInFlight = null;
+    _mergedAccountQuotesCache.clear();
+    _mergedAccountQuotesInFlight.clear();
+    _inProgressCache.clear();
+    _inProgressInFlight.clear();
+    _quoteContainerCache.clear();
+    _externalQuotesCache.clear();
+    _externalQuotesInFlight.clear();
+  }
+
+  String _idsCacheKey(Iterable<String> ids) {
+    final sorted =
+        ids.map((id) => id.trim()).where((id) => id.isNotEmpty).toList()
+          ..sort();
+    return sorted.join(',');
   }
 
   factory ApiProvider() {
@@ -376,6 +434,39 @@ class ApiProvider {
         return DataResponse(success: true, message: '', body: quotes);
       }
 
+      final cachedExternal = _externalQuotesCache[accountId];
+      if (cachedExternal != null) return cachedExternal;
+      final externalInFlight = _externalQuotesInFlight[accountId];
+      if (externalInFlight != null) return await externalInFlight;
+
+      final externalRequest = _savedQuotationsExternalUncached(
+        accountId: accountId,
+        apiRequest: apiRequest,
+      );
+      _externalQuotesInFlight[accountId] = externalRequest;
+      try {
+        return await externalRequest;
+      } finally {
+        if (identical(_externalQuotesInFlight[accountId], externalRequest)) {
+          _externalQuotesInFlight.remove(accountId);
+        }
+      }
+    } catch (e) {
+      debugPrint('❌ API PROVIDER ERROR: $e');
+      return DataResponse(
+        message: userFacingErrorMessage(),
+        success: false,
+        body: [],
+      );
+    }
+  }
+
+  Future<DataResponse<List<SavedQuotationsModel>>>
+  _savedQuotationsExternalUncached({
+    required String accountId,
+    required ApiRequest apiRequest,
+  }) async {
+    try {
       var response = await _baseClient.handleRequest(apiRequest);
       debugPrint('✅ user/quote RESPONSE RECEIVED');
 
@@ -397,12 +488,16 @@ class ApiProvider {
           status == true ||
           status == '200' ||
           quotes.isNotEmpty;
-      return DataResponse(
+      final result = DataResponse<List<SavedQuotationsModel>>(
         success: ok || quotes.isEmpty,
         code: status is int ? status : null,
         message: response is Map ? response['message']?.toString() : null,
         body: quotes,
       );
+      if (result.success == true) {
+        _externalQuotesCache[accountId] = result;
+      }
+      return result;
     } catch (e) {
       debugPrint('❌ API PROVIDER ERROR: $e');
       return DataResponse(
@@ -493,6 +588,28 @@ class ApiProvider {
   Future<List<SavedQuotationsModel>> _fetchQuotesByAccountIds(
     Set<String> accountIds,
   ) async {
+    final cacheKey = _idsCacheKey(accountIds);
+    if (cacheKey.isEmpty) return [];
+    final cached = _portfolioQuotesCache[cacheKey];
+    if (cached != null) return cached;
+    final inFlight = _portfolioQuotesInFlight[cacheKey];
+    if (inFlight != null) return inFlight;
+
+    final request = _fetchQuotesByAccountIdsUncached(accountIds, cacheKey);
+    _portfolioQuotesInFlight[cacheKey] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_portfolioQuotesInFlight[cacheKey], request)) {
+        _portfolioQuotesInFlight.remove(cacheKey);
+      }
+    }
+  }
+
+  Future<List<SavedQuotationsModel>> _fetchQuotesByAccountIdsUncached(
+    Set<String> accountIds,
+    String cacheKey,
+  ) async {
     final ids =
         accountIds.map((id) => id.trim()).where((id) => id.isNotEmpty).toList();
     if (ids.isEmpty) return [];
@@ -533,12 +650,35 @@ class ApiProvider {
       '✅ Internal portfolio quotes: ${quotes.length} '
       '(open=$open, accepted=$accepted)',
     );
+    _portfolioQuotesCache[cacheKey] = quotes;
     return quotes;
   }
 
   /// Orders whose opportunity was created in the app, on these accounts.
   Future<List<booking.Records>> fetchPortfolioOrders(
     Set<String> accountIds,
+  ) async {
+    final cacheKey = _idsCacheKey(accountIds);
+    if (cacheKey.isEmpty) return [];
+    final cached = _portfolioOrdersCache[cacheKey];
+    if (cached != null) return cached;
+    final inFlight = _portfolioOrdersInFlight[cacheKey];
+    if (inFlight != null) return inFlight;
+
+    final request = _fetchPortfolioOrdersUncached(accountIds, cacheKey);
+    _portfolioOrdersInFlight[cacheKey] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_portfolioOrdersInFlight[cacheKey], request)) {
+        _portfolioOrdersInFlight.remove(cacheKey);
+      }
+    }
+  }
+
+  Future<List<booking.Records>> _fetchPortfolioOrdersUncached(
+    Set<String> accountIds,
+    String cacheKey,
   ) async {
     final ids =
         accountIds.map((id) => id.trim()).where((id) => id.isNotEmpty).toList();
@@ -567,11 +707,29 @@ class ApiProvider {
 
     final orders = booking.Records.sortNewestFirst(byId.values.toList());
     debugPrint('✅ Portfolio orders: ${orders.length}');
+    _portfolioOrdersCache[cacheKey] = orders;
     return orders;
   }
 
   /// Admin Booked tab: confirmed orders on RMS app opportunities only.
   Future<List<booking.Records>> fetchAdminRmsBookedOrders() async {
+    final cached = _adminBookedOrdersCache;
+    if (cached != null) return cached;
+    final inFlight = _adminBookedOrdersInFlight;
+    if (inFlight != null) return inFlight;
+
+    final request = _fetchAdminRmsBookedOrdersUncached();
+    _adminBookedOrdersInFlight = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_adminBookedOrdersInFlight, request)) {
+        _adminBookedOrdersInFlight = null;
+      }
+    }
+  }
+
+  Future<List<booking.Records>> _fetchAdminRmsBookedOrdersUncached() async {
     try {
       debugPrint(
         '📡 Admin RMS booked orders: ${ApiConstants.adminRmsOpportunityOrdersSf}',
@@ -585,6 +743,7 @@ class ApiProvider {
       final orders = _parseBookingRecordsList(response);
       final sorted = booking.Records.sortNewestFirst(orders);
       debugPrint('✅ Admin RMS booked orders: ${sorted.length}');
+      _adminBookedOrdersCache = sorted;
       return sorted;
     } catch (e) {
       debugPrint('⚠️ Admin RMS booked orders failed: $e');
@@ -603,16 +762,45 @@ class ApiProvider {
   Future<InProgressShipmentData> fetchInProgressShipmentData({
     bool accountScoped = false,
   }) async {
-    if (AuthDataHelper.isAdminUser() && !accountScoped) {
-      return _fetchRmsInProgressShipmentData();
+    final cacheKey =
+        '${AuthDataHelper.getUserType().toLowerCase().trim()}|'
+        '${accountScoped ? 'scoped' : 'all'}|${_accountId()}';
+    final cached = _inProgressCache[cacheKey];
+    if (cached != null) return cached;
+    final inFlight = _inProgressInFlight[cacheKey];
+    if (inFlight != null) return inFlight;
+
+    final request = _fetchInProgressShipmentDataUncached(
+      accountScoped: accountScoped,
+      cacheKey: cacheKey,
+    );
+    _inProgressInFlight[cacheKey] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_inProgressInFlight[cacheKey], request)) {
+        _inProgressInFlight.remove(cacheKey);
+      }
     }
-    if (AuthDataHelper.isInternalUser() && !accountScoped) {
-      return _fetchRmsInProgressShipmentData(
+  }
+
+  Future<InProgressShipmentData> _fetchInProgressShipmentDataUncached({
+    required bool accountScoped,
+    required String cacheKey,
+  }) async {
+    final InProgressShipmentData data;
+    if (AuthDataHelper.isAdminUser() && !accountScoped) {
+      data = await _fetchRmsInProgressShipmentData();
+    } else if (AuthDataHelper.isInternalUser() && !accountScoped) {
+      data = await _fetchRmsInProgressShipmentData(
         quotesSource: fetchRmsAppQuotationsForRole,
         logLabel: 'Internal portfolio',
       );
+    } else {
+      data = await _fetchUserInProgressShipmentData();
     }
-    return _fetchUserInProgressShipmentData();
+    _inProgressCache[cacheKey] = data;
+    return data;
   }
 
   Future<InProgressShipmentData> _fetchRmsInProgressShipmentData({
@@ -620,14 +808,23 @@ class ApiProvider {
     List<SavedQuotationsModel> Function(List<SavedQuotationsModel>)? filter,
     String logLabel = 'Admin',
   }) async {
-    final bookedQuoteIds = await _fetchBookedQuoteIds();
-    var merged =
-        quotesSource != null
-            ? await quotesSource()
-            : await fetchAdminAppCreatedQuotations();
+    final placement = await _fetchQuoteOrderPlacement();
+    var merged = List<SavedQuotationsModel>.from(
+      quotesSource != null
+          ? await quotesSource()
+          : await fetchAdminAppCreatedQuotations(),
+    );
     if (filter != null) {
       merged = filter(merged);
     }
+    _markQuotesAcceptedForInProgressOrders(
+      merged,
+      placement.acceptedQuoteIds,
+    );
+    await _includeMissingAcceptedOrderQuotes(
+      merged,
+      placement.acceptedQuoteIds,
+    );
     final quotes =
         merged
             .where((q) => q.isOpportunityFromRms)
@@ -643,7 +840,7 @@ class ApiProvider {
             )
             .where((q) {
               final id = q.id?.trim() ?? '';
-              return id.isEmpty || !bookedQuoteIds.contains(id);
+              return id.isEmpty || !placement.bookedQuoteIds.contains(id);
             })
             .toList();
 
@@ -665,7 +862,12 @@ class ApiProvider {
 
     final records = booking.Records.sortNewestFirst(
       SavedQuotationsModel.sortNewestFirst(adminQuoteById.values.toList())
-          .map((q) => booking.Records.fromJson(q.toInProgressBookingJson()))
+          .map(
+            (q) => _inProgressRecordWithOrderNumber(
+              booking.Records.fromJson(q.toInProgressBookingJson()),
+              placement.orderNumberByQuoteId,
+            ),
+          )
           .toList(),
     );
 
@@ -688,9 +890,20 @@ class ApiProvider {
 
     debugPrint('📡 Loading in-progress quotes for account: $accountId');
 
-    final bookedQuoteIds = await _fetchBookedQuoteIds(accountId: accountId);
+    final placement = await _fetchQuoteOrderPlacement(accountId: accountId);
+    final bookedQuoteIds = placement.bookedQuoteIds;
     final reservedIds = ReservedQuoteStore.ids();
-    final mergedQuotes = await _fetchMergedAccountQuotes(accountId);
+    final mergedQuotes = List<SavedQuotationsModel>.from(
+      await _fetchMergedAccountQuotes(accountId),
+    );
+    _markQuotesAcceptedForInProgressOrders(
+      mergedQuotes,
+      placement.acceptedQuoteIds,
+    );
+    await _includeMissingAcceptedOrderQuotes(
+      mergedQuotes,
+      placement.acceptedQuoteIds,
+    );
     final quoteById = <String, SavedQuotationsModel>{};
     final shipmentById = <String, Records>{};
 
@@ -755,33 +968,50 @@ class ApiProvider {
       );
     }
 
-    for (final id in reservedIds) {
-      if (quoteById.containsKey(id) || bookedQuoteIds.contains(id)) continue;
-      final header = await _fetchQuoteHeaderFromSf(id);
-      if (header == null || !_quoteBelongsToAccount(header, accountId)) {
-        continue;
-      }
-      final visible =
-          SavedQuotationsModel.merge([
-            SavedQuotationsModel(
-              id: header.id,
-              name: header.name,
-              status: 'Accepted',
-            ),
-            header,
-          ]) ??
-          header;
-      quoteById[id] = visible.asAppOpportunityQuote();
-      shipmentById[id] = Records.fromJson(
-        quoteById[id]!.toShipmentRecordJson(),
+    final missingReserved =
+        reservedIds
+            .where(
+              (id) =>
+                  !quoteById.containsKey(id) && !bookedQuoteIds.contains(id),
+            )
+            .toList();
+    if (missingReserved.isNotEmpty) {
+      final headers = await Future.wait(
+        missingReserved.map(_fetchQuoteHeaderFromSf),
       );
+      for (var i = 0; i < missingReserved.length; i++) {
+        final header = headers[i];
+        if (header == null || !_quoteBelongsToAccount(header, accountId)) {
+          continue;
+        }
+        final visible =
+            SavedQuotationsModel.merge([
+              SavedQuotationsModel(
+                id: header.id,
+                name: header.name,
+                status: 'Accepted',
+              ),
+              header,
+            ]) ??
+            header;
+        final id = missingReserved[i];
+        quoteById[id] = visible.asAppOpportunityQuote();
+        shipmentById[id] = Records.fromJson(
+          quoteById[id]!.toShipmentRecordJson(),
+        );
+      }
     }
 
     await _applyOceanFreightTotals(quoteById);
 
     final records = booking.Records.sortNewestFirst(
       shipmentById.values
-          .map((r) => booking.Records.fromJson(_shipmentRecordToBookingJson(r)))
+          .map(
+            (r) => _inProgressRecordWithOrderNumber(
+              booking.Records.fromJson(_shipmentRecordToBookingJson(r)),
+              placement.orderNumberByQuoteId,
+            ),
+          )
           .toList(),
     );
 
@@ -807,6 +1037,25 @@ class ApiProvider {
 
   /// All quotes for [accountId] from user/quote API + Salesforce AccountId query.
   Future<List<SavedQuotationsModel>> _fetchMergedAccountQuotes(
+    String accountId,
+  ) async {
+    final cached = _mergedAccountQuotesCache[accountId];
+    if (cached != null) return cached;
+    final inFlight = _mergedAccountQuotesInFlight[accountId];
+    if (inFlight != null) return inFlight;
+
+    final request = _fetchMergedAccountQuotesUncached(accountId);
+    _mergedAccountQuotesInFlight[accountId] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_mergedAccountQuotesInFlight[accountId], request)) {
+        _mergedAccountQuotesInFlight.remove(accountId);
+      }
+    }
+  }
+
+  Future<List<SavedQuotationsModel>> _fetchMergedAccountQuotesUncached(
     String accountId,
   ) async {
     List<SavedQuotationsModel> appQuotes = [];
@@ -846,7 +1095,9 @@ class ApiProvider {
       '📡 Account $accountId quotes merged: user/quote=${appQuotes.length}, '
       'sf=${sfQuotes.length}, total=${byId.length}',
     );
-    return byId.values.toList();
+    final merged = byId.values.toList();
+    _mergedAccountQuotesCache[accountId] = merged;
+    return merged;
   }
 
   SavedQuotationsModel _savedQuoteFromShipmentRecord(Records record) {
@@ -928,11 +1179,17 @@ class ApiProvider {
       if (!reserved && quote.isEmptyOpportunityShellQuote) continue;
       byId[id] = quote;
     }
-    for (final id in pending) {
-      if (byId.containsKey(id)) continue;
-      final header = await _fetchQuoteHeaderFromSf(id);
-      if (header != null && _quoteBelongsToAccount(header, accountId)) {
-        byId[id] = header;
+    final missingPending =
+        pending.where((id) => !byId.containsKey(id)).toList();
+    if (missingPending.isNotEmpty) {
+      final headers = await Future.wait(
+        missingPending.map(_fetchQuoteHeaderFromSf),
+      );
+      for (var i = 0; i < missingPending.length; i++) {
+        final header = headers[i];
+        if (header != null && _quoteBelongsToAccount(header, accountId)) {
+          byId[missingPending[i]] = header;
+        }
       }
     }
 
@@ -945,38 +1202,140 @@ class ApiProvider {
     ];
   }
 
-  /// Quote ids already converted to booked orders — hide from In Progress.
-  Future<Set<String>> _fetchBookedQuoteIds({String? accountId}) async {
+  /// Quote ids whose order Custom_Status__c is past booking request/placed.
+  Future<_QuoteOrderPlacement> _fetchQuoteOrderPlacement({
+    String? accountId,
+  }) async {
     try {
+      final List<booking.Records> orders;
       if (AuthDataHelper.isAdminUser()) {
-        final orders = await fetchAdminRmsBookedOrders();
-        return orders
-            .map((o) => o.quoteId?.toString().trim() ?? '')
-            .where((id) => id.isNotEmpty)
-            .toSet();
-      }
-
-      if (AuthDataHelper.getUserType().toLowerCase().trim() == 'internal') {
+        orders = await fetchAdminRmsBookedOrders();
+      } else if (AuthDataHelper.getUserType().toLowerCase().trim() ==
+          'internal') {
         final portfolioIds =
             await SalesAccountDirectory.portfolioAccountIdSet();
-        final orders = await fetchPortfolioOrders(portfolioIds);
-        return orders
-            .map((o) => o.quoteId?.toString().trim() ?? '')
-            .where((id) => id.isNotEmpty)
-            .toSet();
+        orders = await fetchPortfolioOrders(portfolioIds);
+      } else {
+        final resolvedAccountId = accountId?.trim() ?? _accountId();
+        if (resolvedAccountId.isEmpty) {
+          return const _QuoteOrderPlacement();
+        }
+        orders = await fetchPortfolioOrders({resolvedAccountId});
       }
 
-      final resolvedAccountId = accountId?.trim() ?? _accountId();
-      if (resolvedAccountId.isEmpty) return {};
-
-      final orders = await fetchPortfolioOrders({resolvedAccountId});
-      return orders
-          .map((o) => o.quoteId?.toString().trim() ?? '')
-          .where((id) => id.isNotEmpty)
-          .toSet();
+      final bookedQuoteIds = <String>{};
+      final acceptedQuoteIds = <String>{};
+      final orderNumberByQuoteId = <String, String>{};
+      for (final order in orders) {
+        final quoteId = order.quoteId?.toString().trim() ?? '';
+        if (quoteId.isEmpty) continue;
+        if (booking.Records.isInProgressCustomStatus(order.customStatusC)) {
+          acceptedQuoteIds.add(quoteId);
+          final orderNo =
+              (order.orderNumber ?? order.orderReferenceNumber ?? '')
+                  .toString()
+                  .trim();
+          if (orderNo.isNotEmpty) {
+            orderNumberByQuoteId[quoteId] = orderNo;
+          }
+        } else {
+          bookedQuoteIds.add(quoteId);
+        }
+      }
+      acceptedQuoteIds.removeAll(bookedQuoteIds);
+      for (final quoteId in bookedQuoteIds) {
+        orderNumberByQuoteId.remove(quoteId);
+      }
+      return _QuoteOrderPlacement(
+        bookedQuoteIds: bookedQuoteIds,
+        acceptedQuoteIds: acceptedQuoteIds,
+        orderNumberByQuoteId: orderNumberByQuoteId,
+      );
     } catch (e) {
-      debugPrint('⚠️ Booked quote ids fetch failed: $e');
-      return {};
+      debugPrint('⚠️ Quote order placement fetch failed: $e');
+      return const _QuoteOrderPlacement();
+    }
+  }
+
+  booking.Records _inProgressRecordWithOrderNumber(
+    booking.Records record,
+    Map<String, String> orderNumberByQuoteId,
+  ) {
+    final quoteId =
+        record.quoteId?.toString().trim().isNotEmpty == true
+            ? record.quoteId.toString().trim()
+            : (record.id?.toString().trim() ?? '');
+    final orderNo = orderNumberByQuoteId[quoteId]?.trim() ?? '';
+    if (orderNo.isNotEmpty) {
+      record.orderNumber = orderNo;
+    }
+    return record;
+  }
+
+  void _markQuotesAcceptedForInProgressOrders(
+    List<SavedQuotationsModel> quotes,
+    Set<String> acceptedQuoteIds,
+  ) {
+    if (acceptedQuoteIds.isEmpty) return;
+    for (var i = 0; i < quotes.length; i++) {
+      final quote = quotes[i];
+      final id = quote.id?.trim() ?? '';
+      if (!acceptedQuoteIds.contains(id)) continue;
+      quotes[i] = _quoteWithStatus(quote, 'Accepted');
+    }
+  }
+
+  SavedQuotationsModel _quoteWithStatus(
+    SavedQuotationsModel quote,
+    String status,
+  ) {
+    return SavedQuotationsModel(
+      attributes: quote.attributes,
+      id: quote.id,
+      name: quote.name,
+      originPortR: quote.originPortR,
+      createdDateC: quote.createdDateC,
+      destinationPortR: quote.destinationPortR,
+      currencyIsoCode: quote.currencyIsoCode,
+      totalPrice: quote.totalPrice,
+      oceanFreightTotal: quote.oceanFreightTotal,
+      oceanFreightCurrency: quote.oceanFreightCurrency,
+      goodsValue: quote.goodsValue,
+      loadType: quote.loadType,
+      containerType: quote.containerType,
+      containerSize: quote.containerSize,
+      modeOfShipment: quote.modeOfShipment,
+      netWeight: quote.netWeight,
+      grossWeight: quote.grossWeight,
+      commodity: quote.commodity,
+      expirationDate: quote.expirationDate,
+      status: status,
+      opportunityName: quote.opportunityName,
+      opportunityId: quote.opportunityId,
+      accountName: quote.accountName,
+      accountId: quote.accountId,
+      opportunityFromRms: quote.opportunityFromRms,
+    );
+  }
+
+  Future<void> _includeMissingAcceptedOrderQuotes(
+    List<SavedQuotationsModel> quotes,
+    Set<String> acceptedQuoteIds,
+  ) async {
+    if (acceptedQuoteIds.isEmpty) return;
+    final present = <String>{
+      for (final quote in quotes)
+        if ((quote.id?.trim() ?? '').isNotEmpty) quote.id!.trim(),
+    };
+    final missing =
+        acceptedQuoteIds.where((id) => !present.contains(id)).toList();
+    if (missing.isEmpty) return;
+
+    final headers = await Future.wait(missing.map(_fetchQuoteHeaderFromSf));
+    for (final header in headers) {
+      if (header == null) continue;
+      header.status = 'Accepted';
+      quotes.add(header.asAppOpportunityQuote());
     }
   }
 
@@ -1039,6 +1398,8 @@ class ApiProvider {
   Future<SavedQuotationsModel?> _fetchQuoteContainerFieldsFromSf(
     String quoteId,
   ) async {
+    final cached = _quoteContainerCache[quoteId];
+    if (cached != null) return cached;
     try {
       final response = await _baseClient.handleRequest(
         ApiRequest(
@@ -1046,7 +1407,9 @@ class ApiProvider {
           method: DioMethod.get,
         ),
       );
-      return _parseQuoteHeader(response, quoteId: quoteId);
+      final parsed = _parseQuoteHeader(response, quoteId: quoteId);
+      if (parsed != null) _quoteContainerCache[quoteId] = parsed;
+      return parsed;
     } catch (e) {
       debugPrint('⚠️ Quote container SF fetch failed for $quoteId: $e');
       return null;
@@ -1160,49 +1523,54 @@ class ApiProvider {
     if (ids.isEmpty) return;
 
     const chunkSize = 25;
+    final batches = <List<String>>[];
     for (var i = 0; i < ids.length; i += chunkSize) {
-      final batch = ids.skip(i).take(chunkSize).toList();
-      try {
-        final response = await _baseClient.handleRequest(
-          ApiRequest(
-            url: ApiConstants.quoteLineItemsByQuoteIds(batch),
-            method: DioMethod.get,
-          ),
-        );
-        final raw = _extractSavedQuotesRawList(response);
-        final byQuote = <String, List<GetQuoteDetailModel>>{};
-        for (final row in raw) {
-          if (row is! Map) continue;
-          final line = GetQuoteDetailModel.fromJson(
-            Map<String, dynamic>.from(row),
-          );
-          final quoteId = line.quoteId?.trim() ?? '';
-          if (quoteId.isEmpty) continue;
-          byQuote.putIfAbsent(quoteId, () => []).add(line);
-        }
-
-        for (final entry in byQuote.entries) {
-          final quote = quoteById[entry.key];
-          if (quote == null) continue;
-          final ocean =
-              entry.value.where((item) {
-                final name =
-                    (item.product ?? item.description ?? '').toUpperCase();
-                return name.contains('OCEAN FREIGHT');
-              }).toList();
-          if (ocean.isEmpty) continue;
-          quote.oceanFreightTotal = ocean.fold<double>(
-            0,
-            (sum, item) => sum + item.lineAmountByFinalSell,
-          );
-          final currency = ocean.first.displayCurrency.trim();
-          quote.oceanFreightCurrency =
-              currency.isNotEmpty ? currency : quote.currencyIsoCode;
-        }
-      } catch (e) {
-        debugPrint('⚠️ Ocean freight totals failed: $e');
-      }
+      batches.add(ids.skip(i).take(chunkSize).toList());
     }
+    await Future.wait(
+      batches.map((batch) async {
+        try {
+          final response = await _baseClient.handleRequest(
+            ApiRequest(
+              url: ApiConstants.quoteLineItemsByQuoteIds(batch),
+              method: DioMethod.get,
+            ),
+          );
+          final raw = _extractSavedQuotesRawList(response);
+          final byQuote = <String, List<GetQuoteDetailModel>>{};
+          for (final row in raw) {
+            if (row is! Map) continue;
+            final line = GetQuoteDetailModel.fromJson(
+              Map<String, dynamic>.from(row),
+            );
+            final quoteId = line.quoteId?.trim() ?? '';
+            if (quoteId.isEmpty) continue;
+            byQuote.putIfAbsent(quoteId, () => []).add(line);
+          }
+
+          for (final entry in byQuote.entries) {
+            final quote = quoteById[entry.key];
+            if (quote == null) continue;
+            final ocean =
+                entry.value.where((item) {
+                  final name =
+                      (item.product ?? item.description ?? '').toUpperCase();
+                  return name.contains('OCEAN FREIGHT');
+                }).toList();
+            if (ocean.isEmpty) continue;
+            quote.oceanFreightTotal = ocean.fold<double>(
+              0,
+              (sum, item) => sum + item.lineAmountByFinalSell,
+            );
+            final currency = ocean.first.displayCurrency.trim();
+            quote.oceanFreightCurrency =
+                currency.isNotEmpty ? currency : quote.currencyIsoCode;
+          }
+        } catch (e) {
+          debugPrint('⚠️ Ocean freight totals failed: $e');
+        }
+      }),
+    );
   }
 
   /// Fills container type/size from quote/line when list APIs omit them.
@@ -1496,6 +1864,9 @@ class ApiProvider {
 
       DbHelper().clearAll();
       AuthDataHelper.clearAllData();
+      clearListCaches();
+      SalesAccountDirectory.clearSessionCache();
+      CommoditySessionCache.clear();
       NotificationInboxStore.instance.clearSession();
       await NotificationDB.instance.clearInboxOnLogout();
       await FcmTokenService.clearOnLogout();
@@ -2598,7 +2969,8 @@ class ApiProvider {
         }
       }
 
-      if (!_quoteHeaderHasCoreFields(header)) {
+      if (!_quoteHeaderHasCoreFields(header) ||
+          !_quoteHeaderHasExpiration(header)) {
         header = SavedQuotationsModel.merge([
           header,
           await _fetchQuoteHeaderFromSf(quoteId),
@@ -2608,7 +2980,8 @@ class ApiProvider {
         }
       }
 
-      if (_quoteHeaderHasCoreFields(header)) {
+      if (_quoteHeaderHasCoreFields(header) &&
+          _quoteHeaderHasExpiration(header)) {
         return DataResponse(
           success: lastStatus ?? 200,
           code: lastStatus is int ? lastStatus : 200,
@@ -3041,6 +3414,11 @@ class ApiProvider {
     return quote.hasResolvedPorts &&
         (quote.loadType?.trim().isNotEmpty ?? false) &&
         (quote.netWeight != null || quote.grossWeight != null);
+  }
+
+  bool _quoteHeaderHasExpiration(SavedQuotationsModel? quote) {
+    final expiration = quote?.expirationDate?.trim() ?? '';
+    return expiration.isNotEmpty && expiration != 'null';
   }
 
   SavedQuotationsModel? _findQuoteInList(dynamic list, String quoteId) {

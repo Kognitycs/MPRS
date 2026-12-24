@@ -178,7 +178,7 @@ class Records {
 
     name = json['Name'];
     status = json['Status'];
-    expirationDate = json['ExpirationDate'];
+    expirationDate = json['ExpirationDate'] ?? json['Expiration_Date__c'];
     createdDate =
         json['CreatedDate'] ??
         json['Created_Date__c'] ??

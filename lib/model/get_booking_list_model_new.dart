@@ -113,6 +113,15 @@ class Records {
 
   dynamic routingC;
 
+  /// Orders still waiting on booking confirmation stay with quotes.
+  static bool isInProgressCustomStatus(dynamic raw) {
+    final status = raw?.toString().trim().toLowerCase() ?? '';
+    return status == 'booking request received' || status == 'booking placed';
+  }
+
+  static String customStatusText(dynamic raw) =>
+      raw?.toString().trim() ?? '';
+
   Records({
     this.attributes,
     this.id,
@@ -335,7 +344,7 @@ class Records {
         json['created_at'] ??
         json['LastModifiedDate'] ??
         json['SystemModstamp'];
-    expirationDate = json['ExpirationDate'];
+    expirationDate = json['ExpirationDate'] ?? json['Expiration_Date__c'];
 
     /// QUOTE ID
     quoteId =
@@ -471,9 +480,11 @@ class Records {
       'modeOfShipment',
     ]);
     commodityC = _pick(json, const [
+      'Commodities__c',
       'Commodity__c',
       'commodity',
       'Commodity_Description__c',
+      'Commodity_Name__c',
       'additionalInfo',
       'additional_info',
       'Additional_Info__c',
@@ -481,6 +492,30 @@ class Records {
       'Cargo_Description__c',
       'Goods_Description__c',
     ]);
+    if ((commodityC == null || commodityC.toString().trim().isEmpty) &&
+        opportunityMap is Map) {
+      commodityC = _pick(Map<String, dynamic>.from(opportunityMap), const [
+        'Commodity__c',
+        'commodity',
+        'Additional_Info__c',
+        'Additional_Information__c',
+        'Cargo_Description__c',
+      ]);
+    }
+    leadTypeC ??= (opportunityMap is Map
+        ? _pick(Map<String, dynamic>.from(opportunityMap), const [
+          'Lead_Type__c',
+          'Load_Type__c',
+          'loadType',
+        ])
+        : null);
+    modeOfShipmentC ??= (opportunityMap is Map
+        ? _pick(Map<String, dynamic>.from(opportunityMap), const [
+          'Mode_of_Shipment__c',
+          'Shipment_Mode__c',
+          'modeOfShipment',
+        ])
+        : null);
     containerQuantityC = _pick(json, const [
       'Number_of_Containers__c',
       'No_of_Containers__c',

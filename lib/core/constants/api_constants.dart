@@ -337,7 +337,7 @@ class ApiConstants {
   static String orderIdsByAccountIds(List<String> accountIds) {
     final quoted = _soqlIdList(accountIds);
     return '$baseUrl/user/getData?sfQuery='
-        'SELECT+Id,OrderNumber+FROM+Order'
+        'SELECT+Id,QuoteId,Custom_Status__c+FROM+Order'
         '+WHERE+Opportunity.AccountId+IN+($quoted)'
         '+AND+Opportunity.Opp_From_RMS_App__c=true'
         "+AND+Opportunity.StageName!='Closed+Lost'"

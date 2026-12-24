@@ -6,6 +6,7 @@ import 'package:mprs_android/controller/booking_controller.dart';
 import 'package:mprs_android/controller/saved_quotations_controller.dart';
 import 'package:mprs_android/core/auth_data_helper.dart';
 import 'package:mprs_android/core/constants/api_constants.dart';
+import 'package:mprs_android/model/get_booking_list_model_new.dart';
 import 'package:mprs_android/model/saved_quotations_model.dart';
 import 'package:mprs_android/service/http_client_helper.dart';
 import 'package:mprs_android/service/sales_account_directory.dart';
@@ -46,12 +47,20 @@ class InternalHomeStatsService {
   static const int internalTopSearchRoutesMinDisplay = 5;
   static const int internalTopSearchRoutesMaxDisplay = 10;
 
-  static Future<InternalHomeStats> load({bool refreshBookings = false}) async {
+  static Future<InternalHomeStats> load({
+    bool refreshBookings = false,
+    bool forceRefresh = false,
+  }) async {
     if (!Get.isRegistered<SavedQuotationsController>()) {
       Get.put(SavedQuotationsController());
     }
 
-    final accountLoadFuture = SalesAccountDirectory.loadForCurrentUser();
+    if (forceRefresh) {
+      SalesAccountDirectory.clearSessionCache();
+    }
+    final accountLoadFuture = SalesAccountDirectory.loadForCurrentUser(
+      forceRefresh: forceRefresh,
+    );
 
     if (refreshBookings &&
         Get.isRegistered<BookingController>(
@@ -141,16 +150,36 @@ class InternalHomeStatsService {
           _soqlRecords(ApiConstants.quoteStatusesByAccountIds(batch), token),
           _soqlRecords(ApiConstants.orderIdsByAccountIds(batch), token),
         ]);
+        final bookedQuoteIds = <String>{};
+        final acceptedQuoteIds = <String>{};
+        var orders = 0;
+        for (final row in results[1]) {
+          final quoteId = row['QuoteId']?.toString().trim() ?? '';
+          if (Records.isInProgressCustomStatus(row['Custom_Status__c'])) {
+            if (quoteId.isNotEmpty) acceptedQuoteIds.add(quoteId);
+            continue;
+          }
+          orders++;
+          if (quoteId.isNotEmpty) bookedQuoteIds.add(quoteId);
+        }
+        acceptedQuoteIds.removeAll(bookedQuoteIds);
+
         var open = 0;
         var accepted = 0;
         for (final row in results[0]) {
           final name = row['Name']?.toString();
           if (SavedQuotationsModel.isTestQuoteLabel(name)) continue;
+          final id = row['Id']?.toString().trim() ?? '';
+          if (id.isNotEmpty && bookedQuoteIds.contains(id)) continue;
           final status = row['Status']?.toString();
+          if (acceptedQuoteIds.contains(id) ||
+              SavedQuotationsModel.isAcceptedStatus(status)) {
+            accepted++;
+            continue;
+          }
           if (SavedQuotationsModel.isDraftStatus(status)) open++;
-          if (SavedQuotationsModel.isAcceptedStatus(status)) accepted++;
         }
-        return (openQuotes: open, acceptedQuotes: accepted, orders: results[1].length);
+        return (openQuotes: open, acceptedQuotes: accepted, orders: orders);
       }),
     );
     var open = 0;
@@ -373,7 +402,7 @@ class InternalHomeStatsService {
               .values) {
         final id = quote.id?.trim() ?? '';
         if (id.isEmpty || quote.isTestQuoteData) continue;
-        byId[id] = SavedQuotationsModel.merge([byId[id], quote]) ?? quote;
+        byId[id] = SavedQuotationsModel.merge([quote, byId[id]]) ?? quote;
       }
     }
     return byId.values.toList();

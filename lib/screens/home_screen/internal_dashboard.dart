@@ -36,16 +36,20 @@ class _InternalDashboardState extends State<InternalDashboard> {
   @override
   void didUpdateWidget(covariant InternalDashboard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.refreshNonce != widget.refreshNonce) _loadAll();
+    if (oldWidget.refreshNonce != widget.refreshNonce) {
+      _loadAll(forceRefresh: true);
+    }
   }
 
-  Future<void> _loadAll() async {
-    await _loadBusinessStats();
+  Future<void> _loadAll({bool forceRefresh = false}) async {
+    await _loadBusinessStats(forceRefresh: forceRefresh);
   }
 
-  Future<void> _loadBusinessStats() async {
+  Future<void> _loadBusinessStats({bool forceRefresh = false}) async {
     setState(() => _statsLoading = true);
-    final stats = await InternalHomeStatsService.load();
+    final stats = await InternalHomeStatsService.load(
+      forceRefresh: forceRefresh,
+    );
     if (!mounted) return;
     setState(() {
       _stats = stats;

@@ -4,6 +4,7 @@ import 'package:mprs_android/controller/booking_controller.dart';
 import 'package:mprs_android/core/constants/api_provider.dart';
 import 'package:mprs_android/core/constants/app_colors.dart';
 import 'package:mprs_android/model/get_booking_list_model_new.dart';
+import 'package:mprs_android/model/get_quote_detail_model.dart';
 import 'package:mprs_android/screens/booking/booking_detail_screen.dart';
 import 'package:mprs_android/widget/common_appbar.dart';
 
@@ -96,10 +97,19 @@ class _TodayBookingsScreenState extends State<TodayBookingsScreen> {
       fill('Container_Type__c', booking.containerTypeC);
       fill('Mode_of_Shipment__c', booking.modeOfShipmentC);
       fill('Lead_Type__c', booking.leadTypeC);
+      fill('Load_Type__c', booking.leadTypeC);
+      fill('Commodity__c', booking.commodityC);
+      fill('Commodities__c', booking.commodityC);
 
       await Get.to(
         () => const BookingDetailScreen(),
-        arguments: {'orderId': orderId, 'detailData': detail},
+        arguments: {
+          'orderId': orderId,
+          'detailData': detail,
+          'quoteLineItems': List<GetQuoteDetailModel>.from(
+            ctrl.bookingQuoteLineItems,
+          ),
+        },
       );
     } finally {
       if (mounted) setState(() => _openingOrderId = null);

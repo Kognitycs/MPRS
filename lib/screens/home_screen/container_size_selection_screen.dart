@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:mprs_android/core/constants/app_colors.dart';
 import 'package:mprs_android/model/pricebook_entry_model.dart';
 import 'package:mprs_android/screens/quote/price_calculation.dart';
+import 'package:mprs_android/widget/pricebook_entry_card_details.dart';
 
 // ─── simple data class for one charge row ────────────────────────────────────
 class _ChargeRow {
@@ -82,6 +83,8 @@ class _ContainerSizeSelectionScreenState
   bool _chargesLoading = false;
   List<_ChargeRow> _charges = [];
   PricebookEntryModel? _selectedEntry;
+  late String _transitTime;
+  late String _routing;
 
   String? get selectedLoadType =>
       selectedSize != null ? sizes[selectedSize!] : null;
@@ -112,6 +115,20 @@ class _ContainerSizeSelectionScreenState
     super.initState();
     sizes =
         widget.availableSizes.where((e) => e.toUpperCase() != 'LCL').toList();
+    _transitTime = widget.transitTime.isEmpty ? 'NA' : widget.transitTime;
+    _routing = widget.routing.isEmpty ? 'Direct' : widget.routing;
+  }
+
+  /// Ocean freight row for [size] — transit/routing follow the sized rate card.
+  PricebookEntryModel? _anchorEntryForSize(String size) {
+    final list = widget.pricebookEntries;
+    if (list == null || list.isEmpty) return null;
+    final forSize = list.where((e) => e.containerSize == size).toList();
+    if (forSize.isEmpty) return null;
+    for (final e in forSize) {
+      if (e.productName.toUpperCase().contains('OCEAN FREIGHT')) return e;
+    }
+    return forSize.first;
   }
 
   // ─── build breakdown rows from already-loaded pricebookEntries ─────────────
@@ -122,13 +139,16 @@ class _ContainerSizeSelectionScreenState
 
   Future<void> _loadCharges(PricebookEntryModel entry) async {
     if (!mounted) return;
+    final anchor = _anchorEntryForSize(entry.containerSize) ?? entry;
     setState(() {
       _chargesLoading = true;
       _charges = [];
-      _selectedEntry = entry;
+      _selectedEntry = anchor;
+      _transitTime = PricebookEntryCardDetails.transitLabel(anchor);
+      _routing = PricebookEntryCardDetails.routingLabel(anchor);
     });
 
-    final selectedSize = entry.containerSize; // e.g. "20'" or "40'HC"
+    final selectedSize = anchor.containerSize; // e.g. "20'" or "40'HC"
 
     debugPrint('💰 [Breakdown] userType="${widget.userType}" '
         'accountMarginPct=${widget.accountMarginPct}% '
@@ -314,7 +334,7 @@ class _ContainerSizeSelectionScreenState
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  'Routing: ${widget.routing.isEmpty ? 'Direct' : widget.routing}',
+                  'Routing: ${_routing.isEmpty ? 'Direct' : _routing}',
                   style: const TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 14,
@@ -336,7 +356,7 @@ class _ContainerSizeSelectionScreenState
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  'Estimated Transit Time: ${widget.transitTime.isEmpty ? "NA" : widget.transitTime}',
+                  'Estimated Transit Time: ${_transitTime.isEmpty ? "NA" : _transitTime}',
                   style: const TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 14,
@@ -400,11 +420,7 @@ class _ContainerSizeSelectionScreenState
                         mapContainerSizeForApi(sizes[i]),
                       );
 
-                      // Find the matching pricebook entry for this size and fetch charges
-                      final entry = widget.pricebookEntries?.firstWhere(
-                        (e) => e.containerSize == sizes[i],
-                        orElse: () => widget.pricebookEntries!.first,
-                      );
+                      final entry = _anchorEntryForSize(sizes[i]);
                       if (entry != null) _loadCharges(entry);
                     },
                     child: Container(

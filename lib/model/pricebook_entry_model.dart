@@ -142,11 +142,72 @@ class PricebookEntryModel {
   static List<PricebookEntryModel> visibleForSearch(
     Iterable<PricebookEntryModel> rows, {
     String? validFrom,
+    String? containerType,
   }) {
-    return withoutExpiredValidity(
+    final visible = withoutExpiredValidity(
       rows.where((e) => e.hasDisplayableMloCode),
       validFrom: validFrom,
     );
+    return forSelectedContainerType(visible, containerType);
+  }
+
+  /// Family for `Container_Type__c`, size, or charge name.
+  /// `Standard` and `Standard(Dry Container)` are the same dry family.
+  static String containerTypeFamily(String? raw) {
+    final text = (raw ?? '').trim().toLowerCase();
+    if (text.isEmpty) return '';
+    if (text.contains('haz')) return 'haz';
+    if (text.contains('reefer') ||
+        RegExp(r'(^|[^a-z])rf([^a-z]|$)').hasMatch(text)) {
+      return 'reefer';
+    }
+    if (text.contains('open top') || text.contains('opentop')) {
+      return 'open top';
+    }
+    if (text.contains('flat')) return 'flat rack';
+    if (text.contains('tank')) return 'iso tank';
+    if (text.contains('dry') || text.contains('standard')) return 'standard';
+    return '';
+  }
+
+  /// True when this row belongs to [selectedType]. A reefer size such as
+  /// `40 REEFER HIGH CUBE` does not match Standard(Dry Container).
+  bool matchesSelectedContainerType(String? selectedType) {
+    final want = containerTypeFamily(selectedType);
+    if (want.isEmpty) return true;
+
+    final families = <String>{
+      containerTypeFamily(containerType),
+      containerTypeFamily(containerSize),
+      containerTypeFamily(productName),
+    }..removeWhere((family) => family.isEmpty);
+
+    if (families.any((family) => family != want)) return false;
+    if (families.contains(want)) return true;
+    if (containerSize.trim().isEmpty) return true;
+    return want == 'standard';
+  }
+
+  /// Keeps rows for [selectedType], and drops an MLO that has no remaining
+  /// rate for that type.
+  static List<PricebookEntryModel> forSelectedContainerType(
+    Iterable<PricebookEntryModel> rows,
+    String? selectedType,
+  ) {
+    final want = containerTypeFamily(selectedType);
+    if (want.isEmpty) return rows.toList();
+
+    final matched =
+        rows.where((e) => e.matchesSelectedContainerType(selectedType)).toList();
+    final mlosWithRate = <String>{
+      for (final entry in matched)
+        if (entry.containerSize.trim().isNotEmpty ||
+            entry.productName.toUpperCase().contains('OCEAN FREIGHT'))
+          entry.mloCode.trim(),
+    };
+    return matched
+        .where((e) => mlosWithRate.contains(e.mloCode.trim()))
+        .toList();
   }
 
   /// Lookup id for `MLO_Name__c`. The pricebook may return it as an id string

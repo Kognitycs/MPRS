@@ -18,6 +18,7 @@ import 'package:mprs_android/widget/searchable_dropdown.dart';
 import '../../controller/search_routes_controller.dart';
 import '../../model/internal_quote_line_edit.dart';
 import '../../model/port_model.dart';
+import '../../service/commodity_session_cache.dart';
 import '../../service/sales_account_directory.dart';
 
 class SearchRouteScreen extends StatefulWidget {
@@ -744,33 +745,24 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
   }
 
   List<Widget> _accountDetailLines(SalesAccountChoice choice) {
-    final phone = choice.phone?.trim() ?? '';
     final city = choice.billingCity?.trim() ?? '';
     final state = choice.billingState?.trim() ?? '';
     final country = choice.billingCountry?.trim() ?? '';
-    final place = [
+    final address = [
       city,
       state,
       country,
     ].where((part) => part.isNotEmpty).join(', ');
-    final website = choice.website?.trim() ?? '';
-    final description = choice.description?.trim() ?? '';
-    final lines = <String>[
-      if (phone.isNotEmpty) phone,
-      if (place.isNotEmpty) place,
-      if (website.isNotEmpty) website,
-      if (description.isNotEmpty) description,
-    ];
+    if (address.isEmpty) return const [];
+
     return [
-      for (final line in lines) ...[
-        const SizedBox(height: 3),
-        Text(
-          line,
-          maxLines: line == description ? 2 : 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 12, color: _muted, height: 1.3),
-        ),
-      ],
+      const SizedBox(height: 3),
+      Text(
+        address,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 12, color: _muted, height: 1.3),
+      ),
     ];
   }
 
@@ -827,17 +819,6 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
                         ),
                       ),
                       ..._accountDetailLines(choice),
-                      if (choice.userType?.trim().isNotEmpty == true) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          choice.userType!.trim(),
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: _muted,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                 ),
@@ -933,7 +914,7 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
         ),
         _buildCommodityField(controller, context),
         buildInputField(
-          label: 'Cargo Value (in USD) (Optional)',
+          label: 'Goods Value (in USD) (Optional)',
           controller: controller.cargoValueCtrl,
           type: const TextInputType.numberWithOptions(decimal: true),
           hint: 'Optional',
@@ -983,6 +964,9 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
         DateTime.tryParse(controller.validFromDate.value ?? '') ??
             DateTime.now(),
       )) {
+        continue;
+      }
+      if (!entry.matchesSelectedContainerType(controller.containerType)) {
         continue;
       }
       map.putIfAbsent(entry.mloCode, () => []).add(entry);
@@ -1585,7 +1569,7 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
           ),
           if (controller.cargoValueCtrl.text.trim().isNotEmpty)
             _reviewLine(
-              'Cargo value',
+              'Goods value',
               '${controller.cargoValueCtrl.text.trim()} USD',
             ),
         ]),
@@ -1783,7 +1767,11 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
     final mloCode = first.mloCode;
     final allForMlo =
         controller.lastSearchAllRecords
-            .where((e) => e.mloCode == mloCode)
+            .where(
+              (e) =>
+                  e.mloCode == mloCode &&
+                  e.matchesSelectedContainerType(controller.containerType),
+            )
             .toList();
     final uniqueSizes =
         entries
@@ -1847,7 +1835,13 @@ class _SearchRouteScreenState extends State<SearchRouteScreen> {
                     int.tryParse(controller.quantityCtrl.text.trim()) ?? 1;
                 final pricebook =
                     controller.lastSearchAllRecords
-                        .where((e) => e.mloCode.trim() == first.mloCode.trim())
+                        .where(
+                          (e) =>
+                              e.mloCode.trim() == first.mloCode.trim() &&
+                              e.matchesSelectedContainerType(
+                                controller.containerType,
+                              ),
+                        )
                         .toList();
                 final bundle =
                     pricebook.isNotEmpty ? pricebook : allForMlo.isNotEmpty
@@ -2614,8 +2608,6 @@ class _CommodityPickerSheetState extends State<_CommodityPickerSheet> {
 
   /// Full commodity list, loaded once per app session so a description
   /// search can match rows the `name` query (HS code) does not return.
-  static List<Map<String, dynamic>>? _cachedCatalog;
-  static Future<void>? _catalogFuture;
   final List<Map<String, dynamic>> _catalog = [];
 
   int _page = 1;
@@ -2630,10 +2622,13 @@ class _CommodityPickerSheetState extends State<_CommodityPickerSheet> {
   @override
   void initState() {
     super.initState();
-    if (_cachedCatalog != null) {
-      _catalog.addAll(_cachedCatalog!);
+    final cachedCatalog = CommoditySessionCache.catalog;
+    if (cachedCatalog != null) {
+      _catalog.addAll(cachedCatalog);
     }
-    _fetch(reset: true);
+    _fetch(reset: true).then((_) {
+      if (mounted) _ensureCatalog();
+    });
     _scrollCtrl.addListener(_onScroll);
   }
 
@@ -2701,6 +2696,36 @@ class _CommodityPickerSheetState extends State<_CommodityPickerSheet> {
   }
 
   Future<_CommodityPage?> _getPage(int page, {required String name}) async {
+    final cacheKey = CommoditySessionCache.pageKey(page, name);
+    final cached = CommoditySessionCache.pages[cacheKey];
+    if (cached != null) {
+      return _CommodityPage(cached.items, cached.totalPages);
+    }
+    final inFlight = CommoditySessionCache.inFlight[cacheKey];
+    if (inFlight != null) {
+      final shared = await inFlight;
+      if (shared == null) return null;
+      return _CommodityPage(shared.items, shared.totalPages);
+    }
+
+    final request = _getPageUncached(page, name: name, cacheKey: cacheKey);
+    CommoditySessionCache.inFlight[cacheKey] = request;
+    try {
+      final loaded = await request;
+      if (loaded == null) return null;
+      return _CommodityPage(loaded.items, loaded.totalPages);
+    } finally {
+      if (identical(CommoditySessionCache.inFlight[cacheKey], request)) {
+        CommoditySessionCache.inFlight.remove(cacheKey);
+      }
+    }
+  }
+
+  Future<CommodityCachedPage?> _getPageUncached(
+    int page, {
+    required String name,
+    required String cacheKey,
+  }) async {
     final token = AuthDataHelper.getToken();
     final query = Uri.encodeQueryComponent(name.trim());
     final url = '${ApiConstants.commodities}?page=$page&name=$query';
@@ -2714,18 +2739,21 @@ class _CommodityPickerSheetState extends State<_CommodityPickerSheet> {
         (body['data'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     final meta = body['meta'] as Map<String, dynamic>?;
     final totalPages = (meta?['totalPages'] as num?)?.toInt() ?? 1;
-    return _CommodityPage(data, totalPages < 1 ? 1 : totalPages);
+    final loaded = CommodityCachedPage(data, totalPages < 1 ? 1 : totalPages);
+    CommoditySessionCache.pages[cacheKey] = loaded;
+    return loaded;
   }
 
   void _ensureCatalog() {
-    if (_cachedCatalog != null) {
-      if (_catalog.isEmpty) _catalog.addAll(_cachedCatalog!);
+    final cachedCatalog = CommoditySessionCache.catalog;
+    if (cachedCatalog != null) {
+      if (_catalog.isEmpty) _catalog.addAll(cachedCatalog);
       return;
     }
-    final future = _catalogFuture ??= _loadCatalog();
+    final future = CommoditySessionCache.catalogFuture ??= _loadCatalog();
     future.then((_) {
       if (!mounted) return;
-      final cached = _cachedCatalog;
+      final cached = CommoditySessionCache.catalog;
       if (cached != null && _catalog.length != cached.length) {
         _catalog
           ..clear()
@@ -2760,10 +2788,10 @@ class _CommodityPickerSheetState extends State<_CommodityPickerSheet> {
         if (!added) break;
         _remergeIfSearching();
       }
-      _cachedCatalog = List<Map<String, dynamic>>.from(_catalog);
+      CommoditySessionCache.catalog = List<Map<String, dynamic>>.from(_catalog);
     } catch (e) {
       debugPrint('Commodity catalog error: $e');
-      _catalogFuture = null;
+      CommoditySessionCache.catalogFuture = null;
     } finally {
       if (mounted) setState(() => _catalogLoading = false);
     }

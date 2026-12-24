@@ -399,14 +399,27 @@ class _UserDashboardState extends State<UserDashboard> {
           }
         }
 
+        final selectedType =
+            isStandard
+                ? 'Standard(Dry Container)'
+                : isHaz
+                ? 'Haz'
+                : isReefer
+                ? 'Reefer'
+                : null;
+        final visible = PricebookEntryModel.forSelectedContainerType(
+          parsed,
+          selectedType,
+        );
+
         // update state with parsed entries and ports/sectors
         setState(() {
           allPorts = newPortsByCode.values.toList();
           sectorNames = PortService.getUniqueSectors(allPorts);
-          pricebookEntries = parsed;
+          pricebookEntries = visible;
         });
 
-        if (parsed.isNotEmpty) {
+        if (visible.isNotEmpty) {
           await MostUsedPortsService.recordPortUsage(
             portOfLoading: selectedOriginPort,
             portOfDischarge: selectedDestinationPort,

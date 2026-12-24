@@ -12,6 +12,7 @@ import 'package:mprs_android/service/notification/shipment_status_notification_s
 import 'package:mprs_android/service/reserved_quote_store.dart';
 import '../model/get_booking_list_model_new.dart';
 import '../model/get_shipment_model.dart' as shipment;
+import '../model/get_quote_detail_model.dart';
 import '../model/order_document_model.dart';
 import '../model/saved_quotations_model.dart';
 import 'package:mprs_android/service/sales_account_directory.dart';
@@ -67,6 +68,8 @@ class BookingController extends GetxController {
   }
 
   static bool isBookedOrderRow(Records record) {
+    if (Records.isInProgressCustomStatus(record.customStatusC)) return false;
+
     final status = bookingListStatus(record);
     if (SavedQuotationsModel.isDraftStatus(status)) return false;
     if (SavedQuotationsModel.isPendingStatus(status)) return false;
@@ -74,6 +77,10 @@ class BookingController extends GetxController {
     final tracking =
         (record.trackingStatusC ?? '').toString().trim().toLowerCase();
     if (tracking == 'reserved' || tracking.contains('draft')) return false;
+
+    if (Records.customStatusText(record.customStatusC).isNotEmpty) {
+      return true;
+    }
 
     final id = record.id?.toString().trim() ?? '';
     final quoteId = record.quoteId?.toString().trim() ?? '';
@@ -143,6 +150,11 @@ class BookingController extends GetxController {
   /// Orders whose CreatedDate is today. Empty until [loadTodayBookings] finishes.
   List<Records> todayBookings = [];
   bool todayBookingsReady = false;
+
+  static final Map<String, SavedQuotationsModel> _cargoQuoteCache = {};
+
+  static void clearCargoQuoteCache() => _cargoQuoteCache.clear();
+
   Future<void> _fillBookedCargoFromQuotes(List<Records> bookings) async {
     if (bookings.isEmpty) return;
     try {
@@ -163,6 +175,8 @@ class BookingController extends GetxController {
           _matchQuote(booking, byId, quotes.quotesList),
         );
       }
+
+      final pending = <Records>[];
       for (final booking in bookings) {
         final quoteId = booking.quoteId?.toString().trim() ?? '';
         final needsCargo =
@@ -170,19 +184,34 @@ class BookingController extends GetxController {
             _blank(booking.commodityC) ||
             _blank(booking.routingC);
         if (quoteId.isEmpty || !needsCargo) continue;
-        try {
-          final response = await BaseClient().handleRequest(
-            ApiRequest(
-              url: ApiConstants.getQuoteContainerFieldsById(quoteId),
-              method: DioMethod.get,
-            ),
-          );
-          final parsed = _quoteFromGetData(response);
-          if (parsed != null) _applyQuoteCargo(booking, parsed);
-        } catch (e) {
-          debugPrint('Quote cargo lookup skipped for $quoteId: $e');
-        }
+        pending.add(booking);
       }
+
+      await Future.wait(
+        pending.map((booking) async {
+          final quoteId = booking.quoteId?.toString().trim() ?? '';
+          try {
+            final cached = _cargoQuoteCache[quoteId];
+            if (cached != null) {
+              _applyQuoteCargo(booking, cached);
+              return;
+            }
+            final response = await BaseClient().handleRequest(
+              ApiRequest(
+                url: ApiConstants.getQuoteContainerFieldsById(quoteId),
+                method: DioMethod.get,
+              ),
+            );
+            final parsed = _quoteFromGetData(response);
+            if (parsed != null) {
+              _cargoQuoteCache[quoteId] = parsed;
+              _applyQuoteCargo(booking, parsed);
+            }
+          } catch (e) {
+            debugPrint('Quote cargo lookup skipped for $quoteId: $e');
+          }
+        }),
+      );
     } catch (e) {
       debugPrint('Quote cargo enrich skipped: $e');
     }
@@ -268,7 +297,14 @@ class BookingController extends GetxController {
     return incoming;
   }
 
-  Future<void> getConfirmedBookings({bool accountScoped = false}) async {
+  Future<void> getConfirmedBookings({
+    bool accountScoped = false,
+    bool forceRefresh = false,
+  }) async {
+    if (forceRefresh) {
+      ApiProvider().clearListCaches();
+      clearCargoQuoteCache();
+    }
     isBookedLoading.value = true;
     confirmedLoadFailed = false;
     // Clear immediately so a previous user's bookings are never briefly shown.
@@ -388,18 +424,36 @@ class BookingController extends GetxController {
       allBookings.add(booking);
     }
 
+    final salesforceOrders = await ApiProvider().fetchPortfolioOrders({
+      accountId,
+    });
+    final salesforceById = <String, Records>{
+      for (final order in salesforceOrders)
+        if ((order.id?.toString().trim() ?? '').isNotEmpty)
+          order.id.toString().trim(): order,
+    };
+
     if (response is Map && response['bookings'] is List) {
       for (final item in response['bookings'] as List) {
         if (item is! Map) continue;
         final row = Map<String, dynamic>.from(item);
         if (!bookingFromRmsApp(row)) continue;
-        addBooking(Records.fromJson(row));
+        final booking = Records.fromJson(row);
+        final salesforce =
+            salesforceById[booking.id?.toString().trim() ?? ''];
+        if (salesforce != null) {
+          booking.customStatusC ??= salesforce.customStatusC;
+          if (Records.customStatusText(booking.quoteId).isEmpty) {
+            booking.quoteId = salesforce.quoteId;
+          }
+          if (Records.customStatusText(booking.trackingStatusC).isEmpty) {
+            booking.trackingStatusC = salesforce.trackingStatusC;
+          }
+        }
+        addBooking(booking);
       }
     }
 
-    final salesforceOrders = await ApiProvider().fetchPortfolioOrders({
-      accountId,
-    });
     for (final booking in salesforceOrders) {
       addBooking(booking);
     }
@@ -466,6 +520,7 @@ class BookingController extends GetxController {
         final record = Records.fromJson(map);
         final id = record.id?.toString().trim() ?? '';
         if (!id.startsWith('801')) continue;
+        if (!isBookedOrderRow(record)) continue;
         parsed.add(record);
       }
       todayBookings = Records.sortNewestFirst(parsed);
@@ -488,7 +543,10 @@ class BookingController extends GetxController {
     };
     todayBookings = [
       for (final order in todayBookings)
-        _preferLoadedOrder(order, byId[order.id?.toString().trim() ?? '']),
+        if (isBookedOrderRow(
+          _preferLoadedOrder(order, byId[order.id?.toString().trim() ?? '']),
+        ))
+          _preferLoadedOrder(order, byId[order.id?.toString().trim() ?? '']),
     ];
   }
 
@@ -541,7 +599,8 @@ class BookingController extends GetxController {
 
     final bookedIds = <String>{
       for (final booking in allBookings)
-        if ((booking.quoteId?.toString().trim() ?? '').isNotEmpty)
+        if (isBookedOrderRow(booking) &&
+            (booking.quoteId?.toString().trim() ?? '').isNotEmpty)
           booking.quoteId.toString().trim(),
     };
     await ReservedQuoteStore.removeAll(bookedIds);
@@ -596,7 +655,14 @@ class BookingController extends GetxController {
   final Map<String, SavedQuotationsModel> inProgressAdminQuoteById = {};
   final Map<String, shipment.Records> inProgressShipmentRecordById = {};
 
-  Future<void> getInProgressBookings({bool accountScoped = false}) async {
+  Future<void> getInProgressBookings({
+    bool accountScoped = false,
+    bool forceRefresh = false,
+  }) async {
+    if (forceRefresh) {
+      ApiProvider().clearListCaches();
+      clearCargoQuoteCache();
+    }
     isInProgressLoading.value = true;
     inProgressLoadFailed = false;
     // Clear immediately so a previous user's bookings are never briefly shown.
@@ -641,12 +707,31 @@ class BookingController extends GetxController {
   }
 
   List<BookingItem> bookingDetailItems = [];
+  List<GetQuoteDetailModel> bookingQuoteLineItems = [];
+
+  Future<void> _applyChargeCurrencies(List<GetQuoteDetailModel> lines) async {
+    final ids = [
+      for (final line in lines)
+        if ((line.pricebookEntryId ?? '').trim().isNotEmpty)
+          line.pricebookEntryId!.trim(),
+    ];
+    if (ids.isEmpty) return;
+    final currencies = await ApiProvider().fetchPricebookEntryCurrencies(ids);
+    for (final line in lines) {
+      final id = line.pricebookEntryId?.trim() ?? '';
+      final currency = currencies[id];
+      if (currency == null || currency.isEmpty) continue;
+      line.chargeCurrencyOverride = currency;
+    }
+  }
+
   Future<void> fetchBookingDetails({
     required String quoteId,
     required String orderId,
   }) async {
     try {
       isLoading.value = true;
+      bookingQuoteLineItems = [];
       update();
 
       final accountId = DbHelper().getUserModel()?.accountId ?? "";
@@ -704,6 +789,26 @@ class BookingController extends GetxController {
             notShownInUi: const [],
           ),
         );
+      }
+
+      final trimmedQuoteId = quoteId.trim();
+      if (trimmedQuoteId.isNotEmpty) {
+        try {
+          final lineResponse = await ApiProvider().getQuoteDetails(
+            quoteId: trimmedQuoteId,
+          );
+          final lineBody = lineResponse.body;
+          final lineOk =
+              lineResponse.success == true ||
+              lineResponse.code == 200 ||
+              (lineBody?.lineItems.isNotEmpty ?? false);
+          if (lineOk && lineBody != null) {
+            bookingQuoteLineItems = lineBody.lineItems;
+            await _applyChargeCurrencies(bookingQuoteLineItems);
+          }
+        } catch (e) {
+          debugPrint('⚠️ Booking quote lines failed: $e');
+        }
       }
     } catch (e) {
       debugPrint("DETAIL ERROR : $e");

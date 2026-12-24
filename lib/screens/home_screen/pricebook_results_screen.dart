@@ -86,6 +86,7 @@ class _PricebookResultsScreenState extends State<PricebookResultsScreen> {
       PricebookEntryModel.visibleForSearch(
         widget.entries,
         validFrom: widget.validFrom,
+        containerType: widget.initialContainerType,
       ),
     );
     _fetchAccountMargin();
@@ -507,6 +508,7 @@ class _PricebookResultsScreenState extends State<PricebookResultsScreen> {
         PricebookEntryModel.visibleForSearch(
           widget.allRecords,
           validFrom: widget.validFrom,
+          containerType: widget.initialContainerType,
         ).where((e) => e.mloCode == mloCode).toList();
 
     // Sizes come from OCEAN FREIGHT entries (already deduplicated)

@@ -6,9 +6,11 @@ import 'package:mprs_android/core/constants/api_provider.dart';
 import 'package:mprs_android/core/constants/app_colors.dart';
 import 'package:mprs_android/core/utils/snackbar_util.dart';
 import 'package:mprs_android/model/get_booking_list_model_new.dart';
+import 'package:mprs_android/model/get_quote_detail_model.dart';
 import 'package:mprs_android/model/order_document_model.dart';
 import 'package:mprs_android/core/utils/url_launcher_helper.dart';
 import 'package:mprs_android/service/notification/shipment_status_notification_service.dart';
+import 'package:mprs_android/widget/quote_line_items_card.dart';
 
 class BookingDetailScreen extends StatefulWidget {
   const BookingDetailScreen({super.key});
@@ -27,9 +29,12 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
   Map<String, dynamic>? _fetchedDetail;
   bool _isFetchingDetail = false;
 
+  List<GetQuoteDetailModel> _chargeLineItems = [];
+
   @override
   void initState() {
     super.initState();
+    _primeChargeLinesFromArguments();
     _loadDocuments();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final fromNotification = _arguments?['fromNotification'] == true;
@@ -37,8 +42,59 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
         _fetchDetailFromNotification();
       } else {
         _syncStatusNotifications();
+        _loadChargeLinesIfNeeded();
       }
     });
+  }
+
+  void _primeChargeLinesFromArguments() {
+    final raw = _arguments?['quoteLineItems'];
+    if (raw is! List || raw.isEmpty) return;
+    if (raw.first is! GetQuoteDetailModel) return;
+    _chargeLineItems = List<GetQuoteDetailModel>.from(raw);
+  }
+
+  String _quoteIdFromDetail(Map<String, dynamic>? data) {
+    return _text(data, ['QuoteId', 'Quote__c', 'quoteId']);
+  }
+
+  Future<void> _loadChargeLinesIfNeeded() async {
+    if (_chargeLineItems.isNotEmpty) return;
+    final quoteId = _quoteIdFromDetail(_detailData);
+    if (quoteId.isEmpty) return;
+
+    try {
+      final response = await ApiProvider().getQuoteDetails(quoteId: quoteId);
+      final body = response.body;
+      final ok =
+          response.success == true ||
+          response.code == 200 ||
+          (body?.lineItems.isNotEmpty ?? false);
+      if (!ok || body == null || body.lineItems.isEmpty) return;
+
+      final lines = body.lineItems;
+      final ids = [
+        for (final line in lines)
+          if ((line.pricebookEntryId ?? '').trim().isNotEmpty)
+            line.pricebookEntryId!.trim(),
+      ];
+      if (ids.isNotEmpty) {
+        final currencies = await ApiProvider().fetchPricebookEntryCurrencies(
+          ids,
+        );
+        for (final line in lines) {
+          final id = line.pricebookEntryId?.trim() ?? '';
+          final currency = currencies[id];
+          if (currency == null || currency.isEmpty) continue;
+          line.chargeCurrencyOverride = currency;
+        }
+      }
+
+      if (!mounted) return;
+      setState(() => _chargeLineItems = lines);
+    } catch (e) {
+      debugPrint('⚠️ BookingDetail charge lines: $e');
+    }
   }
 
   Future<void> _syncStatusNotifications() async {
@@ -94,6 +150,21 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
     if (!mounted) return;
     setState(() => _isFetchingDetail = false);
     await _syncStatusNotifications();
+
+    final fromArgs = _arguments?['quoteLineItems'];
+    if (fromArgs is List &&
+        fromArgs.isNotEmpty &&
+        fromArgs.first is GetQuoteDetailModel) {
+      setState(
+        () => _chargeLineItems = List<GetQuoteDetailModel>.from(fromArgs),
+      );
+    } else if (Get.isRegistered<BookingController>()) {
+      final items = Get.find<BookingController>().bookingQuoteLineItems;
+      if (items.isNotEmpty) {
+        setState(() => _chargeLineItems = List.from(items));
+      }
+    }
+    await _loadChargeLinesIfNeeded();
   }
 
   Map? get _arguments {
@@ -250,7 +321,13 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
     final direct = _readText(data, keys);
     if (direct.isNotEmpty) return direct;
     if (data == null) return '';
-    for (final nestKey in ['Quote__r', 'Quote', 'Opportunity', 'quote']) {
+    for (final nestKey in [
+      'Quote__r',
+      'Quote',
+      'Opportunity__r',
+      'Opportunity',
+      'quote',
+    ]) {
       final nest = data[nestKey];
       if (nest is! Map) continue;
       final found = _readText(Map<String, dynamic>.from(nest), keys);
@@ -277,12 +354,6 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
 
   String _orNa(String value) => value.trim().isEmpty ? 'NA' : value.trim();
 
-  String _sizeFeet(String raw) {
-    final match = RegExp(r'(20|40|45)').firstMatch(raw);
-    if (match != null) return match.group(1)!;
-    return raw.trim();
-  }
-
   String _weightLabel(String raw) {
     if (raw.isEmpty) return '';
     final lower = raw.toLowerCase();
@@ -302,19 +373,65 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
     return Records.formatListDate(raw) ?? raw;
   }
 
-  String _amountText(Map<String, dynamic>? data) {
-    final raw = _text(data, ['TotalAmount', 'GrandTotal', 'TotalPrice']);
-    if (raw.isEmpty) return '';
-    final amount = num.tryParse(raw.replaceAll(',', ''));
-    final currency = _text(data, ['CurrencyIsoCode', 'MPRS_Currency__c']);
-    if (amount == null) {
-      return currency.isEmpty ? raw : '$currency $raw';
+  bool _isOceanFreightLine(GetQuoteDetailModel item) {
+    final name = (item.product ?? item.description ?? '').toUpperCase();
+    return name.contains('OCEAN FREIGHT');
+  }
+
+  String _chargeCurrency(
+    List<GetQuoteDetailModel> lines,
+    Map<String, dynamic>? data,
+  ) {
+    for (final item in lines) {
+      if (!_isOceanFreightLine(item)) continue;
+      final currency = item.displayCurrency.trim();
+      if (currency.isNotEmpty) return currency;
     }
-    final formatted =
-        amount == amount.roundToDouble()
-            ? amount.round().toString()
-            : amount.toStringAsFixed(2);
-    return currency.isEmpty ? formatted : '$currency $formatted';
+    for (final item in lines) {
+      final currency = item.displayCurrency.trim();
+      if (currency.isNotEmpty) return currency;
+    }
+    final fromOrder = _text(data, ['CurrencyIsoCode', 'MPRS_Currency__c']);
+    if (fromOrder.isNotEmpty) return fromOrder;
+    return 'USD';
+  }
+
+  ({String amount, bool showOtherCharges}) _chargesSummary(
+    Map<String, dynamic>? data,
+  ) {
+    final lines = _chargeLineItems;
+    final oceanLines = lines.where(_isOceanFreightLine).toList();
+
+    if (oceanLines.isNotEmpty) {
+      final oceanTotal = oceanLines.fold<double>(
+        0,
+        (sum, item) => sum + item.lineAmountByFinalSell,
+      );
+      final currency = _chargeCurrency(oceanLines, data);
+      return (
+        amount: formatQuoteLineItemMoney(oceanTotal, currency: currency),
+        showOtherCharges: true,
+      );
+    }
+
+    final sellRaw = _text(data, ['Sell_Amount__c']);
+    if (sellRaw.isNotEmpty) {
+      final sell = double.tryParse(sellRaw.replaceAll(',', ''));
+      if (sell != null) {
+        final currency = _text(data, ['CurrencyIsoCode', 'MPRS_Currency__c']);
+        final hasOtherLines =
+            lines.isNotEmpty && lines.any((line) => !_isOceanFreightLine(line));
+        return (
+          amount: formatQuoteLineItemMoney(
+            sell,
+            currency: currency.isEmpty ? 'USD' : currency,
+          ),
+          showOtherCharges: hasOtherLines || lines.isEmpty,
+        );
+      }
+    }
+
+    return (amount: '', showOtherCharges: false);
   }
 
   Widget _buildScaffold(
@@ -340,17 +457,16 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
     ]);
     final bookedDate = _dateText(detailData, ['Booked_Date__c']);
     final containerNo = _text(detailData, ['Container_Number__c']);
-    final size = _sizeFeet(
-      _text(detailData, [
-        'Container_Size__c',
-        'containerSize',
-        'ContainerSize__c',
-      ]),
-    );
-    final type = _text(detailData, [
+    final size = _text(detailData, [
+      'Container_Size__c',
+      'containerSize',
+      'ContainerSize__c',
+    ]);
+    var type = _text(detailData, [
       'Container_Type__c',
       'containerType',
       'ContainerType__c',
+      'Containre_Type__c',
     ]);
     final vessel = _text(detailData, [
       'Vessel_Name__c',
@@ -360,33 +476,57 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
     ]);
     final voyage = _text(detailData, ['Voyage_Number__c']);
     final onBoard = _dateText(detailData, ['On_Board_Date__c']);
-    final mode = _text(detailData, [
+    var mode = _text(detailData, [
       'Mode_of_Shipment__c',
       'Mode_Of_Shipment__c',
       'modeOfShipment',
+      'Shipment_Mode__c',
+      'Mode__c',
+      'shipmentMode',
     ]);
-    final loadType = _text(detailData, [
+    var loadType = _text(detailData, [
       'Lead_Type__c',
       'Load_Type__c',
+      'LoadType__c',
       'loadType',
+      'Shipment_Type__c',
     ]);
-    final routing = _text(detailData, [
-      'Routing__c',
-      'routing',
-      'Direct_Indirect_Routing__c',
-      'Shipment_Routing__c',
-      'Via_Port__c',
-      'viaPort',
-    ]);
-    final commodity = _text(detailData, [
+    var commodity = _text(detailData, [
+      'Commodities__c',
       'Commodity__c',
       'commodity',
       'Commodity_Description__c',
+      'Commodity_Name__c',
       'additionalInfo',
+      'Additional_Info__c',
+      'Additional_Information__c',
       'Cargo_Description__c',
       'Goods_Description__c',
       'Description',
     ]);
+
+    if (type.isEmpty) {
+      type = _text(detailData, ['Load_Type__c', 'Lead_Type__c']);
+    }
+    if (loadType.isEmpty && type.toUpperCase().contains('FCL')) {
+      loadType = 'FCL';
+    }
+    if (loadType.isEmpty && mode.isNotEmpty) {
+      final lower = mode.toLowerCase();
+      if (lower.contains('ocean') || lower.contains('sea')) loadType = 'FCL';
+      if (lower.contains('air')) loadType = 'AIR';
+    }
+    if (mode.isEmpty && loadType.isNotEmpty) {
+      final lower = loadType.toLowerCase();
+      if (lower.contains('fcl') || lower.contains('lcl')) mode = 'Ocean';
+      if (lower.contains('air')) mode = 'Air';
+    }
+    if (loadType.isEmpty && size.trim().isNotEmpty) {
+      loadType = 'FCL';
+    }
+    if (mode.isEmpty && size.trim().isNotEmpty) {
+      mode = 'Ocean';
+    }
     final weight = _weightLabel(
       _text(detailData, [
         'Gross_Weight_KGS__c',
@@ -415,7 +555,11 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
         _DetailInfo(Icons.straighten_outlined, 'Container Size', size)
       else if (containerNo.isNotEmpty)
         _DetailInfo(Icons.inventory_2_outlined, 'Container Size', containerNo),
-      _DetailInfo(Icons.alt_route_outlined, 'Routing', _orNa(routing)),
+      _DetailInfo(
+        Icons.category_outlined,
+        'Container Type',
+        _orNa(type),
+      ),
       _DetailInfo(Icons.scale_outlined, 'Weight', _orNa(weight)),
       _DetailInfo(
         Icons.category_outlined,
@@ -489,7 +633,7 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
           ),
         ].where((step) => step.date.isNotEmpty).toList();
 
-    final amount = _amountText(detailData);
+    final charges = _chargesSummary(detailData);
     final route = [
       if (origin.isNotEmpty) origin,
       if (destination.isNotEmpty) destination,
@@ -532,19 +676,6 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
             ),
             const SizedBox(height: 12),
             _metaCard(meta),
-            if (steps.isNotEmpty) ...[
-              const SizedBox(height: 18),
-              const Text(
-                'Route & Transit Timeline',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  color: Color(0xFF111827),
-                ),
-              ),
-              const SizedBox(height: 10),
-              _timelineCard(steps),
-            ],
             if (info.isNotEmpty) ...[
               const SizedBox(height: 18),
               const Text(
@@ -558,7 +689,20 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
               const SizedBox(height: 10),
               _infoCard(info),
             ],
-            if (amount.isNotEmpty) ...[
+            if (steps.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              const Text(
+                'Route & Transit Timeline',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: Color(0xFF111827),
+                ),
+              ),
+              const SizedBox(height: 10),
+              _timelineCard(steps),
+            ],
+            if (charges.amount.isNotEmpty || _chargeLineItems.isNotEmpty) ...[
               const SizedBox(height: 18),
               const Text(
                 'Charges Summary',
@@ -569,7 +713,11 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
                 ),
               ),
               const SizedBox(height: 10),
-              _chargesCard(amount),
+              _chargesSummaryCard(
+                amount: charges.amount,
+                showOtherCharges: charges.showOtherCharges,
+                lineItems: _chargeLineItems,
+              ),
             ],
             const SizedBox(height: 18),
             _buildBookingDocumentSection(context),
@@ -822,40 +970,34 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
                         ? Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              SizedBox(
-                                width: width - 12,
-                                child: Column(
-                                  children: [
-                                    Icon(
-                                      item.icon,
-                                      size: 20,
-                                      color: const Color(0xFF667085),
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      item.label,
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        color: Color(0xFF98A2B3),
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 3),
-                              SizedBox(
-                                width: double.infinity,
-                                child: Text(
-                                  item.value,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w800,
-                                    height: 1.35,
-                                    color: Color(0xFF111827),
+                              Row(
+                                children: [
+                                  Icon(
+                                    item.icon,
+                                    size: 20,
+                                    color: const Color(0xFF667085),
                                   ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    item.label,
+                                    textAlign: TextAlign.start,
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Color(0xFF98A2B3),
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                item.value,
+                                textAlign: TextAlign.start,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                  height: 1.35,
+                                  color: Color(0xFF111827),
                                 ),
                               ),
                             ],
@@ -900,7 +1042,14 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
     );
   }
 
-  Widget _chargesCard(String amount) {
+  Widget _chargesSummaryCard({
+    required String amount,
+    required bool showOtherCharges,
+    required List<GetQuoteDetailModel> lineItems,
+  }) {
+    final showAmount = amount.trim().isNotEmpty;
+    final showBreakdown = lineItems.isNotEmpty;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
@@ -909,28 +1058,65 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: const Color(0xFFE4E7EC)),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.payments_outlined, color: AppColors.main, size: 22),
-          const SizedBox(width: 10),
-          const Expanded(
-            child: Text(
-              'Amount',
-              style: TextStyle(
-                fontSize: 13,
-                color: Color(0xFF667085),
-                fontWeight: FontWeight.w600,
-              ),
+          if (showAmount)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.payments_outlined,
+                  color: AppColors.main,
+                  size: 22,
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Amount',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Color(0xFF667085),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      amount,
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF111827),
+                      ),
+                    ),
+                    if (showOtherCharges) ...[
+                      const SizedBox(height: 6),
+                      const Text(
+                        '+ other applicable charges',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF667085),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
             ),
-          ),
-          Text(
-            amount,
-            style: const TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFF111827),
+          if (showAmount && showBreakdown) ...[
+            const SizedBox(height: 16),
+            Divider(height: 1, color: Colors.grey.shade200),
+            const SizedBox(height: 12),
+          ],
+          if (showBreakdown)
+            QuoteLineItemsCard(
+              items: lineItems,
+              showOuterShell: false,
             ),
-          ),
         ],
       ),
     );
